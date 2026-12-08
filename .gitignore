@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+
+# Personal data: scan reports hold VINs, config.json holds the adapter address.
+reports/
+config.json
+*.csv

@@ -1,0 +1,85 @@
+# OBD Garage (Windows, Vgate iCar2)
+
+Diagnostics for three cars through a Vgate iCar2 ELM327-type adapter:
+
+| Key | Car | Expected bus |
+|---|---|---|
+| `audi` | 2003 Audi A4 B6 Avant 1.8T (BEX) | K-line, KWP2000 |
+| `honda` | 2005 Honda Civic 1.6 D16V1 | K-line, ISO 9141-2 |
+| `toyota` | 2015 Toyota RAV4 2.0 3ZR-FAE | CAN 500k |
+
+Status: tested only against a built-in simulator. **Not yet tried with the real
+adapter or any car.**
+
+This is a rebuild of an earlier Linux version, written from that session's
+description rather than its code.
+
+## Start
+
+Needs Python 3.10 or newer. In PowerShell, from this folder:
+
+```powershell
+.\obd.cmd demo
+```
+
+```powershell
+.\obd.cmd guide connect
+```
+
+Double-clicking `obd.cmd` opens a menu.
+
+## Which iCar2 do you have?
+
+| Version | Adapter setting | Extra install |
+|---|---|---|
+| Bluetooth 3.0 | `bt:<MAC>` | none |
+| Bluetooth 3.0 via COM port | `com:COM5` | `py -m pip install pyserial` |
+| Bluetooth 4.0 / BLE | `ble:<MAC>` | `py -m pip install bleak` |
+| Wi-Fi | `wifi` | none |
+
+`.\obd.cmd discover` (add `--ble` for the 4.0 version) shows what to type.
+
+## First time in a car
+
+```powershell
+.\obd.cmd adapter --adapter bt:AA:BB:CC:DD:EE:FF --save
+```
+
+```powershell
+.\obd.cmd check --car toyota
+```
+
+```powershell
+.\obd.cmd scan --car toyota
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `discover` | list paired and nearby adapters |
+| `adapter` | identify the adapter and test its firmware commands |
+| `check --car X` | connect and show protocol, voltage, modules |
+| `scan --car X` | full scan; saves Markdown and JSON in `reports\` |
+| `dtc --car X` | stored, pending and permanent codes |
+| `live --car X [--csv file]` | live values |
+| `clear --car X` | clear codes (engine off, asks you to type CLEAR) |
+| `raw` | type commands to the adapter |
+| `demo` | simulated scan, files marked `-SIM` |
+| `guide connect\|audi\|honda\|toyota` | built-in help |
+
+Add `--verbose` to see raw traffic, `--adapter sim` to try any command without hardware.
+
+## Limits
+
+- Generic OBD reaches the engine (and a CVT on the RAV4). ABS, airbags, body
+  modules and cluster mileage need VCDS, HDS or Techstream.
+- Car details and typical values are general knowledge, not verified on your cars.
+- Mode 06 is read on CAN only.
+- Device names, PIN and sleep time of the iCar2 come from seller pages.
+
+## Tests
+
+```powershell
+py -m unittest discover -s tests -v
+```
