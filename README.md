@@ -40,6 +40,12 @@ adapter to try everything without hardware. Other entry points:
 .\obd.cmd menu
 ```
 
+## Android app
+
+An original Android version lives in [`android/`](android/README.md): the same engine
+ported to Java, no third-party libraries, and its own privacy tests. It builds offline
+with Android Studio's tools. Run on a phone with the simulator; not yet with a real adapter or a car.
+
 ## Privacy
 
 The app is built to be private, and a test (`tests\test_privacy.py`) enforces it:

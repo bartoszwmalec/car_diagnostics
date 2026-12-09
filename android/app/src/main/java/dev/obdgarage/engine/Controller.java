@@ -1,0 +1,308 @@
+package dev.obdgarage.engine;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Background worker for the app. All adapter traffic happens on one thread, so
+ * a live-data poll, a code read and a scan can never interleave on the wire.
+ * Results come back through {@link Listener}, which is called on the worker
+ * thread: the UI must hop to its own thread.
+ */
+public final class Controller {
+    public interface Listener {
+        void onEvent(String name, Object payload);
+    }
+
+    public interface TransportFactory {
+        /** Opens the link to the adapter. Runs on the worker thread and may block. */
+        Transport open() throws TransportException;
+    }
+
+    public static final class Connected {
+        public String car;
+        public String protocol;
+        public String adapter;
+        public Double voltage;
+        public List<String> ecus;
+        public List<String> keys;
+        public boolean simulated;
+    }
+
+    public static final class ErrorInfo {
+        public final String job;
+        public final String message;
+
+        ErrorInfo(String job, String message) {
+            this.job = job;
+            this.message = message;
+        }
+    }
+
+    /** An action declined for safety; the connection stays open. */
+    static final class Refused extends Exception {
+        private static final long serialVersionUID = 1L;
+
+        Refused(String message) {
+            super(message);
+        }
+    }
+
+    interface Body {
+        Object run() throws Exception;
+    }
+
+    private static final class Job {
+        final String name;
+        final Body body;
+
+        Job(String name, Body body) {
+            this.name = name;
+            this.body = body;
+        }
+    }
+
+    public static final String BATTERY = "battery";
+    private static final String[] DASHBOARD_KEYS = {"rpm", "speed", "coolant", "load", "stft1", "ltft1",
+            "maf", "map", "throttle", "iat", "timing"};
+    private static final long SAMPLE_PERIOD_MS = 250;
+    private static final long VOLTAGE_PERIOD_MS = 5000;
+    private static final Job STOP = new Job("stop", null);
+
+    private final Listener listener;
+    private final LinkedBlockingQueue<Job> jobs = new LinkedBlockingQueue<>();
+    private final Thread thread;
+    private volatile boolean polling;
+    private Elm327 elm;
+    private Cars.Car car;
+    private List<String> keys = new ArrayList<>();
+    private long lastVoltage;
+
+    public Controller(Listener listener) {
+        this.listener = listener;
+        thread = new Thread(this::run, "obd-worker");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    // -- thread-safe requests ------------------------------------------------------------
+
+    private void submit(String name, Body body) {
+        jobs.add(new Job(name, body));
+    }
+
+    public void connect(TransportFactory factory, String carKey) {
+        submit("connected", () -> doConnect(factory, carKey));
+    }
+
+    public void disconnect() {
+        submit("disconnected", this::doDisconnect);
+    }
+
+    public void readDtcs() {
+        submit("dtcs", () -> {
+            requireConnection();
+            return Scan.readDtcs(elm);
+        });
+    }
+
+    public void clearCodes() {
+        submit("cleared", this::doClear);
+    }
+
+    public void scan() {
+        submit("scan", () -> {
+            requireConnection();
+            return Scan.run(elm, car, s -> emit("log", s));
+        });
+    }
+
+    public void setPolling(boolean on) {
+        submit("polling", () -> {
+            polling = on && elm != null;
+            return polling;
+        });
+    }
+
+    public void probeAdapter(TransportFactory factory) {
+        submit("adapter", () -> {
+            doDisconnect();
+            Elm327 probe = new Elm327(factory.open(), false, s -> emit("log", s));
+            try {
+                return probe.probe();
+            } finally {
+                probe.close();
+            }
+        });
+    }
+
+    public void shutdown() {
+        jobs.add(STOP);
+        try {
+            thread.join(10000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    // -- worker loop ---------------------------------------------------------------------
+
+    private void emit(String name, Object payload) {
+        listener.onEvent(name, payload);
+    }
+
+    private void run() {
+        while (true) {
+            Job job;
+            try {
+                job = jobs.poll(polling ? 10 : 300, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                break;
+            }
+            if (job == STOP) {
+                break;
+            }
+            if (job != null) {
+                try {
+                    emit(job.name, job.body.run());
+                } catch (Refused e) {
+                    emit("notice", e.getMessage());
+                } catch (ElmException | TransportException e) {
+                    fail(job.name, e);
+                } catch (Exception e) {   // keep the worker alive whatever happens
+                    emit("error", new ErrorInfo(job.name,
+                            "Unexpected " + e.getClass().getSimpleName() + ": " + e.getMessage()));
+                }
+            } else if (polling) {
+                long started = System.currentTimeMillis();
+                try {
+                    sample();
+                } catch (ElmException | TransportException e) {
+                    fail("poll", e);
+                    continue;
+                }
+                long pause = SAMPLE_PERIOD_MS - (System.currentTimeMillis() - started);
+                if (pause > 0) {
+                    try {
+                        Thread.sleep(pause);
+                    } catch (InterruptedException e) {
+                        break;
+                    }
+                }
+            }
+        }
+        doDisconnect();
+    }
+
+    private void fail(String job, Exception e) {
+        emit("error", new ErrorInfo(job, e.getMessage()));
+        doDisconnect();
+        emit("disconnected", null);
+    }
+
+    // -- jobs (worker thread) ----------------------------------------------------------------
+
+    private Connected doConnect(TransportFactory factory, String carKey)
+            throws ElmException, TransportException {
+        doDisconnect();
+        Cars.Car chosen = Cars.ALL.get(carKey);
+        Transport link = factory.open();
+        Elm327 e = new Elm327(link, false, s -> emit("log", s));
+        Map<String, Set<Integer>> supported;
+        int protocol;
+        Double voltage;
+        try {
+            e.initialize();
+            emit("log", "Adapter: " + e.version());
+            protocol = e.connect(chosen.protocols, t -> emit("log", t));
+            supported = Scan.supportedPids(e);
+            voltage = e.voltage();
+        } catch (ElmException | TransportException | RuntimeException ex) {
+            e.close();
+            throw ex;
+        }
+        elm = e;
+        car = chosen;
+        Set<Integer> every = new TreeSet<>();
+        for (Set<Integer> s : supported.values()) {
+            every.addAll(s);
+        }
+        keys = new ArrayList<>();
+        for (String key : DASHBOARD_KEYS) {
+            Pids.Pid pid = Pids.BY_KEY.get(key);
+            if (pid != null && every.contains(pid.code)) {
+                keys.add(key);
+            }
+        }
+        lastVoltage = System.currentTimeMillis();
+        polling = true;
+        Connected info = new Connected();
+        info.car = chosen.key;
+        info.protocol = Elm327.PROTOCOL_NAMES.getOrDefault(protocol, String.valueOf(protocol));
+        info.adapter = e.version();
+        info.voltage = voltage;
+        info.ecus = new ArrayList<>(supported.keySet());
+        info.keys = new ArrayList<>(keys);
+        info.keys.add(BATTERY);
+        info.simulated = link.isSimulated();
+        return info;
+    }
+
+    private Object doDisconnect() {
+        polling = false;
+        if (elm != null) {
+            Elm327 old = elm;
+            elm = null;
+            old.close();
+        }
+        return null;
+    }
+
+    private void requireConnection() throws Refused {
+        if (elm == null) {
+            throw new Refused("Connect to a car first.");
+        }
+    }
+
+    private Object doClear() throws Refused, ElmException, TransportException {
+        requireConnection();
+        Map<String, Object> rpm = Scan.readValue(elm, 0x0C);
+        if (rpm.isEmpty()) {
+            throw new Refused("Cannot confirm the engine is stopped (no rpm reading); not clearing.");
+        }
+        for (Object value : rpm.values()) {
+            if (value instanceof Double && (Double) value != 0) {
+                throw new Refused("Stop the engine (ignition ON, engine OFF) before clearing codes.");
+            }
+        }
+        return !elm.request("04", 15000).isEmpty();
+    }
+
+    private void sample() throws ElmException, TransportException {
+        Map<String, Object> values = new LinkedHashMap<>();
+        for (String key : keys) {
+            Map<String, Object> found = Scan.readValue(elm, Pids.BY_KEY.get(key).code);
+            if (!found.isEmpty()) {
+                // lowest address = engine module (found is sorted by module)
+                values.put(key, found.values().iterator().next());
+            }
+            if (!jobs.isEmpty()) {
+                break;   // let a waiting command in; the partial sample is still shown
+            }
+        }
+        if (System.currentTimeMillis() - lastVoltage >= VOLTAGE_PERIOD_MS) {
+            lastVoltage = System.currentTimeMillis();
+            Double volts = elm.voltage();
+            if (volts != null) {
+                values.put(BATTERY, volts);
+            }
+        }
+        emit("sample", values);
+    }
+}

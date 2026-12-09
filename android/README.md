@@ -1,0 +1,80 @@
+# OBD Garage for Android
+
+An original, private OBD-II diagnostics app for the Vgate iCar2 (and other ELM327-type
+adapters), written from scratch in Java with the Android framework only.
+
+It is not a copy of, and has no connection with, any other OBD app. The OBD protocol
+engine is the same one as in the Windows version, ported to Java.
+
+**Status: the engine, controller and privacy checks are tested on the PC with a simulator,
+and the app has been run on a Samsung Galaxy S24+ using the simulator (connect, live
+dashboard, fault codes, full scan, log, disconnect). It has not yet been tried with a real
+adapter or in a car.**
+
+## What it does
+
+- Connects over classic Bluetooth, Bluetooth LE or Wi-Fi, or to a built-in simulator.
+- Live dashboard with min/max and a graph (tap a tile to graph it).
+- Fault codes with plain-language meanings, and a guarded "clear codes".
+- One-tap full scan: findings, readiness, freeze frame, live values, mode 06 on CAN cars.
+  Reports are plain text (Markdown) that you can share to any app you choose.
+- Adapter test: identifies the adapter and checks which commands it accepts.
+- Profiles for the three cars (2003 Audi A4 1.8T, 2005 Honda Civic 1.6, 2015 Toyota RAV4 2.0).
+  The expected values are general knowledge, not measured on your cars.
+
+## Privacy
+
+- **No dependencies at all.** `app/build.gradle` has no `dependencies` block, so no ad,
+  analytics, crash-reporting or tracking library can be present. The APK is under 100 KB.
+- **No advertising ID, no location, no storage permissions, no accounts, no backups.**
+- **No internet access in practice.** The `INTERNET` permission exists only because Android
+  requires it for the Wi-Fi adapter's local socket. The only socket in the app is in
+  `WifiTransport`, and `AddressRules` refuses any address that is not a private network
+  address (no DNS, IP literals only).
+- All of this is enforced by `engine-tests/.../PrivacyTests.java`.
+- Scan reports are kept in the app's private storage and leave the phone only when you tap Share.
+
+## Permissions
+
+| Permission | Why |
+|---|---|
+| Bluetooth connect / scan (Android 12+ "Nearby devices") | talk to your adapter; scan is flagged `neverForLocation` |
+| Bluetooth, Bluetooth admin, fine location (Android 11 and older only) | the old way of scanning and connecting |
+| Internet, network state | only the Wi-Fi adapter's local connection |
+
+## Build (no downloads needed)
+
+Uses Android Studio's own Java and only libraries already in your Gradle cache:
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+.\gradlew.bat --offline assembleDebug
+```
+
+The APK is `app\build\outputs\apk\debug\app-debug.apk`. You can also open this `android`
+folder in Android Studio.
+
+## Test
+
+```powershell
+.\run-engine-tests.cmd
+```
+
+Compiles the engine and runs 33 tests (decoding, scans of the three simulated cars, the
+safety rules for clearing codes, the controller, and the privacy checks). No phone needed.
+
+## Install on a phone
+
+Enable USB debugging, connect the phone, then:
+
+```powershell
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r app\build\outputs\apk\debug\app-debug.apk
+```
+
+## Limits
+
+- Not tested with real hardware. Bluetooth LE and Wi-Fi are the least certain.
+- Generic OBD reaches the engine module (and a CVT on the RAV4). ABS, airbags and body
+  modules need VCDS, HDS or Techstream.
+- The adapter's device names, PIN (usually 1234) and 30-minute sleep come from seller pages.
+- Debug-signed build for personal use.
