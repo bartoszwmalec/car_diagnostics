@@ -1,5 +1,8 @@
 """A fake ELM327 plugged into fake cars. All data here is invented."""
 
+import math
+import time
+
 from . import dtc
 from .transport import Transport
 
@@ -83,12 +86,32 @@ CARS = {
 
 
 class SimulatedCar:
-    def __init__(self, name):
+    def __init__(self, name, jitter=False):
         if name not in CARS:
             raise ValueError(f"No simulated car '{name}'")
         self.spec = CARS[name]
         self.ecus = {k: dict(v) for k, v in self.spec["ecus"].items()}
         self.can = self.spec["protocol"] >= 6
+        self.jitter = jitter  # makes live values wander, for the desktop demo
+
+    def _live(self, pid, data):
+        """Wobble a few values around their base so graphs have something to show."""
+        if not self.jitter:
+            return data
+        t = time.time()
+        wave = math.sin(t / 2.0)
+        if pid == 0x0C:
+            rpm = (data[0] * 256 + data[1]) / 4
+            return _u16(round(rpm * (1 + 0.08 * wave + 0.02 * math.sin(t * 7)) * 4))
+        if pid in (0x04, 0x11):
+            return [max(0, min(255, round(data[0] * (1 + 0.15 * wave))))]
+        if pid == 0x05:
+            return [data[0] + round(1.5 * math.sin(t / 30))]
+        if pid == 0x10:
+            return _u16(round((data[0] * 256 + data[1]) * (1 + 0.12 * wave)))
+        if pid in (0x06, 0x07):
+            return [max(0, min(255, data[0] + round(3 * math.sin(t / 3 + pid))))]
+        return data
 
     def answer(self, ecu, request):
         """Return a list of payloads (each starting with the service byte)."""
@@ -98,7 +121,9 @@ class SimulatedCar:
             if pid % 0x20 == 0:
                 bits = _support(ecu["pids"], pid)
                 return [[0x41, pid, *bits]] if any(bits) else []
-            return [[0x41, pid, *ecu["pids"][pid]]] if pid in ecu["pids"] else []
+            if pid not in ecu["pids"]:
+                return []
+            return [[0x41, pid, *self._live(pid, ecu["pids"][pid])]]
         if mode == 0x02 and args and ecu["freeze"]:
             pid = args[0]
             frozen = (0x04, 0x05, 0x06, 0x07, 0x0C, 0x0D)
@@ -169,8 +194,8 @@ class SimulatedCar:
 class SimulatorTransport(Transport):
     """Speaks the ELM327 text protocol, including echo until ATE0."""
 
-    def __init__(self, car):
-        self.car = SimulatedCar(car)
+    def __init__(self, car, jitter=False):
+        self.car = SimulatedCar(car, jitter)
         self.description = f"SIMULATOR ({car})"
         self.simulated = True
         self._echo = True

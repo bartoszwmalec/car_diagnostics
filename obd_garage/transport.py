@@ -7,7 +7,7 @@ The Vgate iCar2 is sold with three different radios, so each has a transport:
     ble:AA:BB:CC:DD:EE:FF    Bluetooth LE (4.0), needs the "bleak" package
     ble:IOS-Vlink            Bluetooth LE, found by name
     wifi:192.168.0.10:35000  Wi-Fi version
-    sim:audi                 built-in simulator
+    sim:audi                 built-in simulator (sim:audi:live makes values move)
 """
 
 import queue
@@ -104,7 +104,7 @@ class SerialTransport(Transport):
         except ImportError as exc:
             raise TransportError(
                 "COM ports need pyserial:  py -m pip install pyserial\n"
-                "(or use bt:<MAC>, which needs nothing extra)") from exc
+                f"(import failed: {exc}). Or use bt:<MAC>, which needs nothing extra.") from exc
         try:
             self.port = serial.Serial(port, baud, timeout=0.1, write_timeout=5)
         except (serial.SerialException, OSError, ValueError) as exc:
@@ -173,7 +173,8 @@ def _import_bleak():
     try:
         import bleak
     except ImportError as exc:
-        raise TransportError("Bluetooth LE needs bleak:  py -m pip install bleak") from exc
+        raise TransportError(
+            f"Bluetooth LE needs bleak:  py -m pip install bleak  (import failed: {exc})") from exc
     return bleak
 
 
@@ -355,7 +356,11 @@ def open_transport(spec):
     kind = kind.lower()
     if kind == "sim":
         from .simulator import SimulatorTransport
-        return SimulatorTransport(rest or "toyota")
+        name, _, mode = rest.partition(":")  # sim:audi  or  sim:audi:live (wobbling values)
+        try:
+            return SimulatorTransport(name or "toyota", jitter=(mode == "live"))
+        except ValueError as exc:
+            raise TransportError(str(exc)) from exc
     if kind == "wifi":
         host, _, port = rest.partition(":")
         try:

@@ -16,7 +16,17 @@ description rather than its code.
 
 ## Start
 
-Needs Python 3.10 or newer. In PowerShell, from this folder:
+Needs Python 3.10 or newer (with Tkinter, which is included by default).
+Double-click `obd.cmd`, or in PowerShell from this folder:
+
+```powershell
+.\obd.cmd
+```
+
+This opens the desktop window: live gauges with min/max and a graph (click a
+tile to graph it), a fault-code table, a one-click full scan that saves a
+report, CSV recording, and an adapter log. Pick **Simulator (demo)** as the
+adapter to try everything without hardware. Other entry points:
 
 ```powershell
 .\obd.cmd demo
@@ -26,7 +36,17 @@ Needs Python 3.10 or newer. In PowerShell, from this folder:
 .\obd.cmd guide connect
 ```
 
-Double-clicking `obd.cmd` opens a menu.
+```powershell
+.\obd.cmd menu
+```
+
+## Privacy
+
+The app is built to be private, and a test (`tests\test_privacy.py`) enforces it:
+no ads, no analytics, no accounts, no update checks, no internet libraries. It
+only connects to your own adapter (Bluetooth, or the adapter's own Wi-Fi). Scan
+reports and CSV logs stay in `reports\` and `logs\` and are excluded from git
+because they can contain your VIN.
 
 ## Which iCar2 do you have?
 
@@ -65,10 +85,17 @@ Double-clicking `obd.cmd` opens a menu.
 | `live --car X [--csv file]` | live values |
 | `clear --car X` | clear codes (engine off, asks you to type CLEAR) |
 | `raw` | type commands to the adapter |
+| `gui` / `menu` | desktop window / text menu |
 | `demo` | simulated scan, files marked `-SIM` |
 | `guide connect\|audi\|honda\|toyota` | built-in help |
 
 Add `--verbose` to see raw traffic, `--adapter sim` to try any command without hardware.
+
+## Troubleshooting
+
+- `DLL load failed while importing _ctypes`: the Python install is missing
+  `libffi-8.dll`. The app itself still works (use `bt:<MAC>`), but pyserial
+  (`com:COMx`) needs ctypes. Repair or reinstall Python from python.org to fix it.
 
 ## Limits
 

@@ -1,0 +1,222 @@
+"""Background worker for the desktop window.
+
+All adapter traffic happens on one thread, so a live-data poll, a code read
+and a scan can never interleave on the wire. Results come back through the
+`emit(name, payload)` callback, which must be thread-safe.
+"""
+
+import csv
+import queue
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+from . import pids, report, transport
+from .cars import CARS
+from .elm327 import PROTOCOL_NAMES, Elm327, ElmError
+from .transport import TransportError
+
+DASHBOARD_KEYS = ("rpm", "speed", "coolant", "load", "stft1", "ltft1", "maf", "map",
+                  "throttle", "iat", "timing")
+BATTERY = "battery"
+SAMPLE_PERIOD = 0.25      # seconds; real adapters are slower than this anyway
+VOLTAGE_PERIOD = 5.0
+
+_CONNECTION_ERRORS = (ElmError, TransportError)
+
+
+class Refused(Exception):
+    """An action was declined for safety; the connection stays open."""
+
+
+class Controller:
+    def __init__(self, emit):
+        self.emit = emit
+        self.elm = None
+        self.car = None
+        self.keys = []
+        self.polling = False
+        self._jobs = queue.Queue()
+        self._log = None
+        self._last_voltage = 0.0
+        self._thread = threading.Thread(target=self._run, daemon=True, name="obd-worker")
+        self._thread.start()
+
+    # -- thread-safe requests --------------------------------------------------
+
+    def submit(self, name, function, *args):
+        self._jobs.put((name, function, args))
+
+    def connect(self, spec, car_key):
+        self.submit("connected", self._connect, spec, car_key)
+
+    def disconnect(self):
+        self.submit("disconnected", self._disconnect)
+
+    def read_dtcs(self):
+        self.submit("dtcs", self._read_dtcs)
+
+    def clear_codes(self):
+        self.submit("cleared", self._clear)
+
+    def scan(self, folder):
+        self.submit("scan", self._scan, folder)
+
+    def set_polling(self, on):
+        self.submit("polling", self._set_polling, on)
+
+    def start_log(self, path):
+        self.submit("logging", self._start_log, path)
+
+    def stop_log(self):
+        self.submit("logging", self._stop_log)
+
+    def shutdown(self):
+        self._jobs.put(None)
+        self._thread.join(timeout=10)
+
+    # -- worker loop -----------------------------------------------------------
+
+    def _run(self):
+        while True:
+            try:
+                job = self._jobs.get(timeout=0.01 if self.polling else 0.3)
+            except queue.Empty:
+                job = False
+            if job is None:
+                break
+            if job:
+                name, function, args = job
+                try:
+                    self.emit(name, function(*args))
+                except Refused as exc:
+                    self.emit("notice", str(exc))
+                except _CONNECTION_ERRORS as exc:
+                    self._fail(name, exc)
+                except Exception as exc:  # keep the worker alive whatever happens
+                    self.emit("error", {"job": name,
+                                        "message": f"Unexpected {type(exc).__name__}: {exc}"})
+            elif self.polling:
+                started = time.monotonic()
+                try:
+                    self._sample()
+                except _CONNECTION_ERRORS as exc:
+                    self._fail("poll", exc)
+                    continue
+                pause = SAMPLE_PERIOD - (time.monotonic() - started)
+                if pause > 0:
+                    time.sleep(pause)
+        self._disconnect()
+
+    def _fail(self, job, exc):
+        self.emit("error", {"job": job, "message": str(exc)})
+        self._disconnect()
+        self.emit("disconnected", None)
+
+    # -- jobs (run on the worker thread) -----------------------------------------
+
+    def _connect(self, spec, car_key):
+        self._disconnect()
+        car = CARS[car_key]
+        link = transport.open_transport(spec)
+        elm = Elm327(link, log=lambda text: self.emit("log", text))
+        try:
+            elm.initialize()
+            self.emit("log", f"Adapter: {elm.version}")
+            protocol = elm.connect(car.protocols, status=lambda t: self.emit("log", t))
+            supported = report.supported_pids(elm)
+            voltage = elm.voltage()
+        except BaseException:
+            elm.close()
+            raise
+        self.elm, self.car = elm, car
+        every = set().union(*supported.values()) if supported else set()
+        available = {pids.PIDS[c].key for c in every if c in pids.PIDS and c != 0x01}
+        self.keys = [k for k in DASHBOARD_KEYS if k in available]
+        self._last_voltage = time.monotonic()
+        self.polling = True
+        return {
+            "car": car.key,
+            "protocol": PROTOCOL_NAMES.get(protocol, str(protocol)),
+            "adapter": elm.version,
+            "voltage": voltage,
+            "ecus": sorted(supported),
+            "keys": self.keys + [BATTERY],
+            "simulated": getattr(link, "simulated", False),
+        }
+
+    def _disconnect(self):
+        self.polling = False
+        self._stop_log()
+        if self.elm is not None:
+            elm, self.elm = self.elm, None
+            elm.close()
+        return None
+
+    def _set_polling(self, on):
+        self.polling = bool(on) and self.elm is not None
+        return self.polling
+
+    def _sample(self):
+        values = {}
+        for key in self.keys:
+            found = report.read_value(self.elm, pids.BY_KEY[key].code)
+            if found:
+                values[key] = found[min(found)]  # lowest address = engine module
+            if not self._jobs.empty():
+                break  # let a waiting command in; the partial sample is still shown
+        if time.monotonic() - self._last_voltage >= VOLTAGE_PERIOD:
+            self._last_voltage = time.monotonic()
+            volts = self.elm.voltage()
+            if volts is not None:
+                values[BATTERY] = volts
+        if self._log and values:
+            handle, writer, columns = self._log
+            writer.writerow([datetime.now().isoformat(timespec="milliseconds")]
+                            + [values.get(k, "") for k in columns])
+            handle.flush()
+        self.emit("sample", values)
+
+    def _require_connection(self):
+        if self.elm is None:
+            raise Refused("Connect to a car first.")
+
+    def _read_dtcs(self):
+        self._require_connection()
+        return report.read_dtcs(self.elm)
+
+    def _clear(self):
+        self._require_connection()
+        rpm = report.read_value(self.elm, 0x0C)
+        if not rpm:
+            raise Refused("Cannot confirm the engine is stopped (no rpm reading); not clearing.")
+        if any(rpm.values()):
+            raise Refused("Stop the engine (ignition ON, engine OFF) before clearing codes.")
+        return bool(self.elm.request("04", timeout=15))
+
+    def _scan(self, folder):
+        self._require_connection()
+        result = report.run_scan(self.elm, self.car,
+                                 status=lambda text: self.emit("log", text))
+        markdown, raw = report.save(result, folder)
+        return {"result": result, "markdown": str(markdown), "json": str(raw)}
+
+    def _start_log(self, path):
+        self._require_connection()
+        self._stop_log()
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = path.open("w", newline="", encoding="utf-8")
+        columns = self.keys + [BATTERY]
+        writer = csv.writer(handle)
+        writer.writerow(["time"] + columns)
+        self._log = (handle, writer, columns)
+        return {"path": str(path), "recording": True}
+
+    def _stop_log(self):
+        if self._log:
+            self._log[0].close()
+            self._log = None
+            return {"path": None, "recording": False}
+        return {"path": None, "recording": False}

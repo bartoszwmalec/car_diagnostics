@@ -6,3 +6,4 @@ __pycache__/
 reports/
 config.json
 *.csv
+logs/

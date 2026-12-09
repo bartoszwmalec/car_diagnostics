@@ -197,7 +197,8 @@ def cmd_live(args):
                     found = report.read_value(elm, pids.BY_KEY[key].code)
                     # Several modules may answer; the lowest address is the engine.
                     values[key] = found[min(found)] if found else ""
-                print("  ".join(f"{k}={values[k]}{pids.BY_KEY[k].unit}" for k in keys))
+                print("   ".join(f"{k}: {values[k]} {pids.BY_KEY[k].unit}".rstrip()
+                                 for k in keys))
                 if writer:
                     writer.writerow([datetime.now().isoformat(timespec="milliseconds")]
                                     + [values[k] for k in keys])
@@ -297,6 +298,11 @@ def cmd_guide(args):
     return 0
 
 
+def cmd_gui(args):
+    from .gui import run_gui
+    return run_gui()
+
+
 # -- parsing -------------------------------------------------------------------
 
 def build_parser():
@@ -329,6 +335,8 @@ def build_parser():
     live.add_argument("--csv", help="also log to this CSV file")
     add("clear", cmd_clear, "clear fault codes (asks first)", car=True)
     add("raw", cmd_raw, "type adapter commands yourself")
+    add("gui", cmd_gui, "open the desktop window")
+    add("menu", lambda args: menu(), "text menu instead of the window")
     add("demo", cmd_demo, "simulated scan of all three cars").add_argument(
         "--out", default=str(REPORTS))
     add("guide", cmd_guide, "connection and car guides").add_argument(
@@ -336,10 +344,14 @@ def build_parser():
     return parser
 
 
+SESSION = {"adapter": None}   # adapter chosen from the menu, used until you quit
+NEEDS_ADAPTER = {"adapter", "check", "scan", "dtc", "live", "clear", "raw"}
+
 MENU = (
     ("Connection guide", ["guide", "connect"]),
     ("Find the adapter", ["discover"]),
     ("Find the adapter (Bluetooth 4.0 / BLE)", ["discover", "--ble"]),
+    ("Choose the adapter for this session (sim, bt:..., auto)", ["_choose"]),
     ("Test the adapter (and save it)", ["adapter", "--save", "--adapter"]),
     ("Test the connection to a car", ["check", "--car"]),
     ("Full scan", ["scan", "--car"]),
@@ -364,6 +376,11 @@ def menu():
             if not choice.isdigit() or not 1 <= int(choice) <= len(MENU):
                 continue
             argv = list(MENU[int(choice) - 1][1])
+            if argv == ["_choose"]:
+                SESSION["adapter"] = input("Adapter (sim, com:COM5, bt:<MAC>, ble:<MAC>, "
+                                           "wifi, auto): ").strip() or None
+                print(f"Adapter for this session: {SESSION['adapter'] or 'saved default'}")
+                continue
             if argv[-1] == "--car" or argv == ["guide"]:
                 key = input(f"Car ({', '.join(CARS)}): ").strip().lower()
                 if key not in CARS:
@@ -380,6 +397,9 @@ def menu():
 
 
 def run(argv):
+    if (SESSION["adapter"] and argv and argv[0] in NEEDS_ADAPTER
+            and "--adapter" not in argv):
+        argv = argv + ["--adapter", SESSION["adapter"]]
     args = build_parser().parse_args(argv)
     try:
         return args.function(args)
@@ -399,4 +419,10 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")  # old Windows code pages
     argv = sys.argv[1:] if argv is None else argv
-    return run(argv) if argv else menu()
+    if argv:
+        return run(argv)
+    try:
+        import tkinter  # noqa: F401
+    except ImportError:
+        return menu()  # no desktop toolkit: fall back to the text menu
+    return run(["gui"])
