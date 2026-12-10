@@ -7,3 +7,4 @@ reports/
 config.json
 *.csv
 logs/
+known_cars.json

@@ -46,6 +46,14 @@ An original Android version lives in [`android/`](android/README.md): the same e
 ported to Java, no third-party libraries, and its own privacy tests. It builds offline
 with Android Studio's tools. Run on a phone with the simulator; not yet with a real adapter or a car.
 
+## Detecting the car
+
+**Detect car** (window) or `.\obd.cmd identify` connects on whatever bus answers and
+shows what the car says about itself: VIN and maker if reported, bus, modules, software
+IDs, sensors, light and code count. A VIN settles the make. Without one the app uses what
+you confirmed before for the same electronics, and otherwise guesses from the bus and
+sensors, always labelled as a guess. Unrecognised cars get a generic profile.
+
 ## Privacy
 
 The app is built to be private, and a test (`tests\test_privacy.py`) enforces it:
@@ -90,6 +98,7 @@ because they can contain your VIN.
 | `dtc --car X` | stored, pending and permanent codes |
 | `live --car X [--csv file]` | live values |
 | `clear --car X` | clear codes (engine off, asks you to type CLEAR) |
+| `identify` | detect which car is connected |
 | `raw` | type commands to the adapter |
 | `gui` / `menu` | desktop window / text menu |
 | `demo` | simulated scan, files marked `-SIM` |

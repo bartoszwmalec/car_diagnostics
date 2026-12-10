@@ -51,6 +51,11 @@ Care:
 
 def car_sheet(key):
     car = CARS[key]
+    if key == "other":
+        return (f"{car.title}\n{'=' * len(car.title)}\n\n"
+                f"OBD port: {car.port_location}\n"
+                "Any OBD-II car. Only wide, generic limits are applied and no car-specific\n"
+                "advice is given. Use 'identify' to read what the car says about itself.\n")
     unit = "g/s" if car.air_sensor == "maf" else "kPa"
     protocols = "\n".join(f"  - {PROTOCOL_NAMES[n]}" for n in car.protocols)
     notes = "\n".join(f"  - {n}" for n in car.notes)

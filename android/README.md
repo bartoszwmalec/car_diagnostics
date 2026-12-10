@@ -11,6 +11,22 @@ test (2005 Civic, 10 December 2026): connecting, scanning and live data worked, 
 did not answer the fault-code requests; the raw traffic log was added to find out why.
 The Audi and Toyota have not been tried.**
 
+## Detect car
+
+Tap **Detect car** before connecting. The app shows what the car reports about itself and
+which profile fits: from the VIN, from your earlier confirmation of the same electronics,
+or a labelled guess from the bus and sensors. Nothing is applied until you confirm.
+Unrecognised cars use a generic profile with wide limits.
+
+## What a scan reads
+
+Fault codes (a silent stored or pending request is asked twice), readiness for all time
+and for this drive cycle, freeze frame, every supported live value, VIN, software IDs,
+protocol details, and on-board test results: mode 06 on CAN cars; oxygen sensor tests
+(mode 05) and raw mode 06 on K-line cars. The K-line test reading follows the standard but
+has not been confirmed on a real car. Past reports can be reopened, shared and deleted.
+If the link drops during live data the app tries to reconnect once.
+
 ## Raw traffic log
 
 Every command and reply between app and adapter is recorded in the app's private storage
@@ -68,7 +84,7 @@ folder in Android Studio.
 .\run-engine-tests.cmd
 ```
 
-Compiles the engine and runs 40 tests (decoding, scans of the three simulated cars, the
+Compiles the engine and runs 51 tests (decoding, scans of the three simulated cars, the
 safety rules for clearing codes, the controller, and the privacy checks). No phone needed.
 
 ## Install on a phone

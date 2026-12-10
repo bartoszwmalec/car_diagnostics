@@ -8,13 +8,15 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import dtc, guide, pids, report, transport
-from .cars import CARS
+from . import discovery, dtc, guide, pids, report, traffic, transport
+from .cars import CARS, PROFILES
 from .elm327 import PROTOCOL_NAMES, Elm327, ElmError
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "config.json"
+KNOWN_CARS = ROOT / "known_cars.json"   # holds VINs: excluded from git
 REPORTS = ROOT / "reports"
+LOGS = ROOT / "logs"
 LIVE_DEFAULT = "rpm,speed,coolant,load,stft1,ltft1,maf,map,throttle,timing"
 
 
@@ -57,7 +59,12 @@ def open_elm(args):
     link = transport.open_transport(spec)
     if not getattr(link, "simulated", False):
         transport.wait_briefly()
-    return spec, Elm327(link, verbose=args.verbose)
+    elm = Elm327(link, verbose=args.verbose)
+    if not getattr(link, "simulated", False):
+        log = traffic.TrafficLog(LOGS)
+        log.start(f"{args.command} via {link.description}")
+        elm.trace = log.line
+    return spec, elm
 
 
 def connect_car(elm, car):
@@ -107,6 +114,37 @@ def cmd_adapter(args):
     print("\nAccepting a command does not prove it works; a real scan of each car does.")
     if args.save:
         save_adapter(spec)
+    return 0
+
+
+def load_known_cars():
+    try:
+        return dict(json.loads(KNOWN_CARS.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def remember_car(identity, key):
+    known = load_known_cars()
+    known[discovery.fingerprint(identity)] = key
+    KNOWN_CARS.write_text(json.dumps(known, indent=2), encoding="utf-8")
+
+
+def cmd_identify(args):
+    spec, elm = open_elm(args)
+    try:
+        identity = discovery.identify(elm, load_known_cars())
+    finally:
+        elm.close()
+    car = CARS[identity["match"]]
+    print(f"\n{discovery.describe(identity)}\n")
+    print(f"Match: {car.title}  ({identity['confidence']})\n{identity['reason']}")
+    if args.remember:
+        if spec.startswith("sim"):
+            print("Simulated cars are not remembered.")
+        else:
+            remember_car(identity, args.remember)
+            print(f"Remembered these electronics as: {CARS[args.remember].title}")
     return 0
 
 
@@ -279,7 +317,7 @@ def cmd_raw(args):
 
 
 def cmd_demo(args):
-    for key, car in CARS.items():
+    for key, car in ((k, CARS[k]) for k in PROFILES):
         print(f"\n=== {car.title} (SIMULATED) ===")
         elm = Elm327(transport.open_transport(f"sim:{key}"), verbose=args.verbose)
         try:
@@ -324,6 +362,10 @@ def build_parser():
     add("discover", cmd_discover, "find the adapter").add_argument("--ble", action="store_true")
     add("adapter", cmd_adapter, "identify and test the adapter").add_argument(
         "--save", action="store_true")
+    identify = add("identify", cmd_identify, "detect which car is connected")
+    identify.add_argument("--car", choices=CARS, help="with sim: which car to simulate")
+    identify.add_argument("--remember", choices=CARS,
+                          help="remember these electronics as this car")
     add("check", cmd_check, "test the connection to a car", car=True).add_argument(
         "--save", action="store_true")
     add("scan", cmd_scan, "full diagnostic scan", car=True).add_argument(
@@ -346,7 +388,7 @@ def build_parser():
 
 
 SESSION = {"adapter": None}   # adapter chosen from the menu, used until you quit
-NEEDS_ADAPTER = {"adapter", "check", "scan", "dtc", "live", "clear", "raw"}
+NEEDS_ADAPTER = {"adapter", "identify", "check", "scan", "dtc", "live", "clear", "raw"}
 
 MENU = (
     ("Connection guide", ["guide", "connect"]),
@@ -354,6 +396,7 @@ MENU = (
     ("Find the adapter (Bluetooth 4.0 / BLE)", ["discover", "--ble"]),
     ("Choose the adapter for this session (sim, bt:..., auto)", ["_choose"]),
     ("Test the adapter (and save it)", ["adapter", "--save", "--adapter"]),
+    ("Detect which car is connected", ["identify"]),
     ("Test the connection to a car", ["check", "--car"]),
     ("Full scan", ["scan", "--car"]),
     ("Read fault codes", ["dtc", "--car"]),

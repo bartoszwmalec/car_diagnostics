@@ -83,12 +83,27 @@ class Elm327:
         self.protocol = None
         self.version = ""
         self.unsupported = []
+        self.trace = lambda line: None  # receives every command and reply (see traffic.py)
 
     # -- low level ---------------------------------------------------------
 
     def command(self, text, timeout=5.0):
         """Send one line and return the reply lines up to the '>' prompt."""
+        try:
+            return self._exchange(text, timeout)
+        except TransportError as exc:
+            self.trace(f"!! {exc}")
+            raise
+
+    def adapter_text(self, command):
+        """The adapter's text answer to an AT query, or None if it has none."""
+        reply = self.command(command)
+        text = " ".join(reply).strip()
+        return None if not text or "?" in reply or text.upper() == "OK" else text
+
+    def _exchange(self, text, timeout):
         self._drain()
+        self.trace(f">> {text}")
         if self.verbose:
             self.log(f"  >> {text}")
         self.transport.write(text.encode("ascii") + b"\r")
@@ -97,12 +112,16 @@ class Elm327:
         while b">" not in buffer:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                self.trace(f"!! no complete answer within {timeout:.0f} s"
+                           + (f"; received: {buffer!r}" if buffer else ""))
                 raise ElmError(f"No answer to '{text}' within {timeout:.0f} s")
             buffer += self.transport.read(min(remaining, 0.5))
         reply = buffer.split(b">")[0].replace(b"\0", b"").decode("ascii", "replace")
         lines = [ln.strip() for ln in re.split(r"[\r\n]+", reply) if ln.strip()]
         if lines and lines[0].replace(" ", "").upper() == text.replace(" ", "").upper():
             lines = lines[1:]  # command echo, before ATE0 takes effect
+        for line in lines or ["(empty)"]:
+            self.trace(f"<< {line}")
         if self.verbose:
             for line in lines:
                 self.log(f"  << {line}")

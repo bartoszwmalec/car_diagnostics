@@ -31,9 +31,11 @@ final class BluetoothClassicTransport implements Transport {
 
     @SuppressLint("MissingPermission")
     static BluetoothClassicTransport open(BluetoothDevice device) throws TransportException {
-        String label = device.getAddress();
+        String label = "adapter";   // never the address: this text ends up in reports
         try {
-            label = device.getName() + " (" + device.getAddress() + ")";
+            if (device.getName() != null) {
+                label = device.getName();
+            }
         } catch (SecurityException ignored) {
             // name is only a label
         }

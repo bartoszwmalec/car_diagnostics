@@ -37,8 +37,10 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -47,6 +49,7 @@ import java.util.regex.Pattern;
 
 import dev.obdgarage.engine.Cars;
 import dev.obdgarage.engine.Controller;
+import dev.obdgarage.engine.Discovery;
 import dev.obdgarage.engine.Dtc;
 import dev.obdgarage.engine.Elm327;
 import dev.obdgarage.engine.Pids;
@@ -66,6 +69,7 @@ public final class MainActivity extends Activity {
     private static final String OTHER_BT = "otherbt";
     private static final String PREF_ADAPTER = "adapter";
     private static final String PREF_CAR = "car";
+    private static final String PREF_KNOWN = "known:";   // fingerprint -> car, as confirmed by you
     private static final Pattern ADAPTER_NAME = Pattern.compile("(?i)v-?link|vgate|icar|obd|elm|konnwei");
     private static final int BLUE = Color.parseColor("#1565c0");
     private static final int BORDER = Color.parseColor("#c8ccd2");
@@ -102,6 +106,9 @@ public final class MainActivity extends Activity {
     private Spinner adapterSpinner;
     private Button connectButton;
     private Button testButton;
+    private Button detectButton;
+    private File shownReport;
+    private String codeStatus;
     private ScrollView dashboardScroll;
     private Button pauseButton;
     private Button scanButton;
@@ -223,6 +230,8 @@ public final class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         connectButton = button("Connect", v -> connectClicked());
         row.addView(connectButton, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        detectButton = button("Detect car", v -> detectCar());
+        row.addView(detectButton, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         testButton = button("Test adapter", v -> testAdapter());
         row.addView(testButton, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         top.addView(row);
@@ -324,6 +333,12 @@ public final class MainActivity extends Activity {
         row.addView(button("Share report", v -> shareReport()),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         page.addView(row);
+        LinearLayout history = new LinearLayout(this);
+        history.addView(button("Past reports", v -> showPastReports()),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        history.addView(button("Delete shown", v -> deleteShownReport()),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        page.addView(history);
         scanNote = text("", 13, Color.parseColor("#444444"), false);
         page.addView(scanNote);
         findings = text("A full scan reads everything the car reports: codes, readiness, freeze frame, "
@@ -670,6 +685,133 @@ public final class MainActivity extends Activity {
         }
     }
 
+    // -- detecting the car -------------------------------------------------------------------------
+
+    private Map<String, String> rememberedCars() {
+        Map<String, String> remembered = new LinkedHashMap<>();
+        for (Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
+            if (e.getKey().startsWith(PREF_KNOWN)) {
+                remembered.put(e.getKey().substring(PREF_KNOWN.length()), String.valueOf(e.getValue()));
+            }
+        }
+        return remembered;
+    }
+
+    private void detectCar() {
+        String spec = currentSpec();
+        if (spec == null || FIND_BLE.equals(spec) || OTHER_BT.equals(spec) || connected) {
+            setStatus(connected ? "Disconnect first to detect the car." : "Choose an adapter first.", ORANGE);
+            return;
+        }
+        final String simulated = carKeys.get(carSpinner.getSelectedItemPosition());
+        final Runnable start = () -> {
+            setBusy(true);
+            setStatus("Detecting the car... (can take up to a minute)", Color.parseColor("#555555"));
+            controller.identify(factoryFor(spec, simulated), rememberedCars());
+        };
+        if (spec.startsWith("bt:") || spec.startsWith("ble:")) {
+            withBluetoothPermission(false, start);
+        } else {
+            start.run();
+        }
+    }
+
+    private void setBusy(boolean busy) {
+        connecting = busy;
+        connectButton.setEnabled(!busy);
+        detectButton.setEnabled(!busy);
+        testButton.setEnabled(!busy);
+    }
+
+    private void onIdentity(Discovery.Identity id) {
+        setBusy(false);
+        String title = Cars.ALL.get(id.match).title;
+        String heading = id.confidence.equals("VIN") ? "From the VIN"
+                : id.confidence.equals("remembered") ? "Recognised"
+                : id.confidence.equals("likely") ? "Probably (please confirm)" : "Not recognised";
+        setStatus(heading + ": " + title, id.confidence.equals("unknown") ? ORANGE : GREEN);
+        appendLog("Detected: " + title + " (" + id.confidence + ")\n" + id.toText());
+
+        TextView message = text(title + "\n" + id.reason + "\n\n" + id.toText(), 14, INK, false);
+        message.setTextIsSelectable(true);
+        message.setPadding(dp(20), dp(8), dp(20), dp(8));
+        ScrollView scrolling = new ScrollView(this);
+        scrolling.addView(message);
+        new AlertDialog.Builder(this).setTitle(heading).setView(scrolling)
+                .setPositiveButton("Use and connect", (d, w) -> useCar(id, id.match))
+                .setNeutralButton("Other car...", (d, w) -> chooseCarFor(id))
+                .setNegativeButton("Close", null).show();
+    }
+
+    private void chooseCarFor(Discovery.Identity id) {
+        String[] titles = new String[carKeys.size()];
+        for (int i = 0; i < titles.length; i++) {
+            titles[i] = Cars.ALL.get(carKeys.get(i)).title;
+        }
+        new AlertDialog.Builder(this).setTitle("Which car is it?")
+                .setItems(titles, (d, which) -> useCar(id, carKeys.get(which)))
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    /** Your answer is remembered for these electronics, on this phone only. */
+    private void useCar(Discovery.Identity id, String key) {
+        if (!SIM.equals(currentSpec())) {
+            prefs.edit().putString(PREF_KNOWN + id.fingerprint(), key).apply();
+        }
+        prefs.edit().putString(PREF_CAR, key).apply();
+        carSpinner.setSelection(carKeys.indexOf(key), false);
+        connectClicked();
+    }
+
+    // -- saved reports -----------------------------------------------------------------------------
+
+    private void showPastReports() {
+        File[] files = new File(getFilesDir(), "reports").listFiles();
+        if (files == null || files.length == 0) {
+            Toast.makeText(this, "No saved reports yet.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        String[] labels = new String[files.length];
+        for (int i = 0; i < files.length; i++) {
+            labels[i] = files[i].getName().replace(".md", "");
+        }
+        new AlertDialog.Builder(this).setTitle("Past reports (newest first)")
+                .setItems(labels, (d, which) -> openReport(files[which]))
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void openReport(File file) {
+        try {
+            // older reports may still name the adapter's address: remove it before showing or sharing
+            lastReport = Scan.scrub(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+            shownReport = file;
+            scanNote.setText("Saved report " + file.getName().replace(".md", ""));
+            findings.setText(lastReport);
+        } catch (IOException e) {
+            Toast.makeText(this, "Could not open that report.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void deleteShownReport() {
+        if (shownReport == null || !shownReport.exists()) {
+            Toast.makeText(this, "Open a past report first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final File file = shownReport;
+        new AlertDialog.Builder(this).setTitle("Delete report")
+                .setMessage("Delete " + file.getName().replace(".md", "") + " from this phone?")
+                .setPositiveButton("Delete", (d, w) -> {
+                    if (file.delete()) {
+                        shownReport = null;
+                        lastReport = null;
+                        findings.setText("");
+                        scanNote.setText("Report deleted.");
+                    }
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
     private void togglePause() {
         paused = !paused;
         pauseButton.setText(paused ? "Resume" : "Pause");
@@ -771,6 +913,16 @@ public final class MainActivity extends Activity {
             case "adapter":
                 onAdapter((Elm327.AdapterInfo) payload);
                 break;
+            case "identity":
+                onIdentity((Discovery.Identity) payload);
+                break;
+            case "codestatus":
+                codeStatus = (String) payload;
+                break;
+            case "reconnecting":
+                setBusy(true);
+                setStatus("Link lost. Trying once to reconnect...", ORANGE);
+                break;
             case "log":
                 appendLog((String) payload);
                 break;
@@ -787,12 +939,11 @@ public final class MainActivity extends Activity {
     }
 
     private void onConnected(Controller.Connected info) {
-        connecting = false;
+        setBusy(false);
         connected = true;
         paused = false;
         car = Cars.ALL.get(info.car);
         connectButton.setText("Disconnect");
-        connectButton.setEnabled(true);
         pauseButton.setText("Pause");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         String volts = info.voltage == null ? "" : "  |  " + Pids.format(info.voltage) + " V";
@@ -812,6 +963,7 @@ public final class MainActivity extends Activity {
         carSpinner.setVisibility(state);
         adapterSpinner.setVisibility(state);
         testButton.setVisibility(state);
+        detectButton.setVisibility(state);
         carInfo.setVisibility(state);
     }
 
@@ -836,12 +988,14 @@ public final class MainActivity extends Activity {
     }
 
     private void onError(Controller.ErrorInfo info) {
-        connecting = false;
-        connectButton.setEnabled(true);
+        setBusy(false);
         scanButton.setEnabled(true);
         scanNote.setText("");
         appendLog("ERROR (" + info.job + "): " + info.message);
         String first = info.message == null ? "Error" : info.message.split("\n")[0];
+        if ("poll".equals(info.job)) {
+            first = "Lost the link to the adapter. Check the ignition is on and the adapter is plugged in.";
+        }
         setStatus(first, RED);
         if (!"poll".equals(info.job)) {
             new AlertDialog.Builder(this).setTitle("OBD Garage").setMessage(info.message)
@@ -850,6 +1004,7 @@ public final class MainActivity extends Activity {
     }
 
     private void onAdapter(Elm327.AdapterInfo info) {
+        setBusy(false);
         StringBuilder sb = new StringBuilder();
         sb.append("Reports itself as: ").append(info.version).append('\n');
         sb.append("Description: ").append(info.description == null ? "not reported" : info.description).append('\n');
@@ -919,7 +1074,8 @@ public final class MainActivity extends Activity {
             sb.append(any ? "\n" : "  none\n\n");
         }
         codesText.setText(sb.toString().trim());
-        codesNote.setText(Scan.codesHeadline(result));
+        codesNote.setText(Scan.codesHeadline(result)
+                + (Scan.codesUnanswered(result) && codeStatus != null ? "\n" + codeStatus : ""));
         codesNote.setTextColor(Scan.codesUnanswered(result) ? RED : INK);
     }
 
@@ -936,6 +1092,7 @@ public final class MainActivity extends Activity {
         }
         lastReport = Scan.toMarkdown(result);
         String saved = saveReport(Scan.fileName(result), lastReport);
+        shownReport = saved == null ? null : new File(saved);
         findings.setText(sb.toString().trim());
         scanNote.setText(saved == null ? "Done. (Could not save a copy.)"
                 : "Done. A copy is saved in the app's private storage; tap Share report to send it.");

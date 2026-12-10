@@ -1,7 +1,9 @@
 package dev.obdgarage.engine;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -156,6 +158,36 @@ public final class Pids {
         add(0x52, "ethanol", "Ethanol fuel percentage", "%", 1, Pids::percent);
         add(0x5C, "oil_temp", "Engine oil temperature", "°C", 1, d -> d[0] - 40.0);
         add(0x5E, "fuel_rate", "Engine fuel rate", "L/h", 2, d -> round(u16(d) / 20, 2));
+        for (int i = 0; i < 8; i++) {   // wideband sensors that report current (used by Toyota A/F sensors)
+            add(0x34 + i, "o2_wc_" + (i + 1), "Wideband O2 " + (i + 1) + " (current)", "", 4,
+                    d -> String.format(Locale.ROOT, "lambda %.3f, %.2f mA", u16(d) * 2 / 65536.0,
+                            (d[2] * 256 + d[3]) / 256.0 - 128));
+        }
+        add(0x41, "this_cycle", "Monitors still open this drive cycle", "", 4, d -> {
+            List<String> open = new ArrayList<>();
+            for (Map.Entry<String, Boolean> e : Monitors.decode(d, 0).monitors.entrySet()) {
+                if (!e.getValue()) {
+                    open.add(e.getKey());
+                }
+            }
+            return open.isEmpty() ? "none" : String.join(", ", open);
+        });
+        add(0x48, "throttle_c", "Absolute throttle position C", "%", 1, Pids::percent);
+        add(0x4B, "pedal_f", "Accelerator pedal position F", "%", 1, Pids::percent);
+        add(0x55, "stft_o2_b1", "Short-term secondary O2 trim B1", "%", 1, d -> trim(d[0]));
+        add(0x56, "ltft_o2_b1", "Long-term secondary O2 trim B1", "%", 1, d -> trim(d[0]));
+        add(0x57, "stft_o2_b2", "Short-term secondary O2 trim B2", "%", 1, d -> trim(d[0]));
+        add(0x58, "ltft_o2_b2", "Long-term secondary O2 trim B2", "%", 1, d -> trim(d[0]));
+        add(0x59, "rail_pressure_abs", "Fuel rail absolute pressure", "kPa", 2, d -> u16(d) * 10);
+        add(0x5A, "pedal_rel", "Relative accelerator pedal position", "%", 1, Pids::percent);
+        add(0x5D, "injection_timing", "Fuel injection timing", "°", 2, d -> round(u16(d) / 128 - 210, 2));
+        add(0x61, "torque_demand", "Driver demanded torque", "%", 1, d -> d[0] - 125.0);
+        add(0x62, "torque_actual", "Actual engine torque", "%", 1, d -> d[0] - 125.0);
+        add(0x63, "torque_reference", "Engine reference torque", "Nm", 2, Pids::u16);
+        add(0x66, "maf_sensor", "Mass air flow sensor A", "g/s", 3,
+                d -> round((d[1] * 256 + d[2]) / 32.0, 2));
+        add(0x67, "coolant_sensor", "Coolant temperature sensor 1", "°C", 2, d -> d[1] - 40.0);
+        add(0x68, "iat_sensor", "Intake air temperature sensor 1", "°C", 2, d -> d[1] - 40.0);
     }
 
     /** PIDs flagged in a 4-byte "supported PIDs" reply starting at data[offset]. */

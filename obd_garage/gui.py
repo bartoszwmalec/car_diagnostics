@@ -13,7 +13,7 @@ from collections import deque
 from datetime import datetime
 from tkinter import messagebox, ttk
 
-from . import cli, dtc, pids, report, transport
+from . import cli, discovery, dtc, pids, report, transport
 from .cars import CARS
 from .session import BATTERY, Controller
 
@@ -35,7 +35,11 @@ class App:
         self.root = root
         self.dialogs = True            # tests switch dialogs off
         self.events = queue.Queue()
-        self.ctrl = Controller(lambda name, payload: self.events.put((name, payload)))
+        self.ctrl = Controller(lambda name, payload: self.events.put((name, payload)),
+                               log_folder=cli.LOGS)
+        self.code_status = None
+        self.identity = None
+        self.detect_spec = ""
         self.car = None
         self.connected = False
         self.connecting = False
@@ -76,10 +80,12 @@ class App:
         ttk.Button(buttons, text="Scan BLE", command=self.scan_ble).pack(side="left", padx=4)
         self.connect_btn = ttk.Button(top, text="Connect", width=14, command=self.toggle_connection)
         self.connect_btn.grid(row=0, column=2, sticky="w")
+        self.detect_btn = ttk.Button(top, text="Detect car", width=14, command=self.detect_car)
+        self.detect_btn.grid(row=0, column=3, sticky="w", padx=4)
         self.status = tk.StringVar(value="Not connected")
         self.status_label = tk.Label(top, textvariable=self.status, anchor="w", fg="#555",
                                      font=(FONT, 10, "bold"))
-        self.status_label.grid(row=2, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self.status_label.grid(row=2, column=0, columnspan=4, sticky="w", pady=(8, 0))
 
         self.tabs = ttk.Notebook(self.root)
         self.tabs.pack(fill="both", expand=True, padx=10, pady=6)
@@ -147,6 +153,11 @@ class App:
     def _build_log(self):
         page = ttk.Frame(self.tabs, padding=8)
         self.tabs.add(page, text="Adapter log")
+        bar = ttk.Frame(page)
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Open raw logs folder", command=self.open_logs).pack(side="left")
+        ttk.Label(bar, text="Real adapter traffic is recorded on this PC only; VIN and address "
+                            "are left out.").pack(side="left", padx=8)
         self.log_text = self._text(page)
 
     @staticmethod
@@ -223,6 +234,53 @@ class App:
         self.connect_btn.state(["disabled"])
         self.set_status("Connecting... (K-line cars can take over 10 seconds)")
         self.ctrl.connect(spec, car_key)
+
+    def detect_car(self):
+        if self.connected:
+            self.set_status("Disconnect first to detect the car.", ERROR_COLOR)
+            return
+        spec = self._selected_spec()
+        if not spec:
+            self.set_status("Choose an adapter first.", ERROR_COLOR)
+            return
+        if spec == "sim":
+            spec = f"sim:{self.car_keys[self.car_box.current()]}"
+        self.detect_spec = spec
+        self.connect_btn.state(["disabled"])
+        self.detect_btn.state(["disabled"])
+        self.set_status("Detecting the car... (can take up to a minute)")
+        self.ctrl.identify(spec, cli.load_known_cars())
+
+    def open_logs(self):
+        LOGS.mkdir(parents=True, exist_ok=True)
+        if hasattr(os, "startfile"):
+            os.startfile(LOGS)
+
+    def on_identity(self, identity):
+        self.identity = identity
+        self.connect_btn.state(["!disabled"])
+        self.detect_btn.state(["!disabled"])
+        title = CARS[identity["match"]].title
+        heading = {"VIN": "From the VIN", "remembered": "Recognised",
+                   "likely": "Probably (please confirm)"}.get(identity["confidence"],
+                                                              "Not recognised")
+        self.set_status(f"{heading}: {title}")
+        card = discovery.describe(identity)
+        self._append(self.log_text, f"Detected: {title} ({identity['confidence']})\n{card}")
+        self.car_box.current(self.car_keys.index(identity["match"]))
+        if self.dialogs and messagebox.askyesno(
+                heading, f"{title}\n{identity['reason']}\n\n{card}\n\nUse this car and connect?\n"
+                         "(No = pick another car from the list yourself.)"):
+            if not self.detect_spec.startswith("sim"):
+                cli.remember_car(identity, identity["match"])
+            self.toggle_connection()
+
+    def on_reconnecting(self, _):
+        self.connect_btn.state(["disabled"])
+        self.set_status("Link lost. Trying once to reconnect...", "#e65100")
+
+    def on_codestatus(self, text):
+        self.code_status = text
 
     def toggle_pause(self):
         self.paused = not self.paused
@@ -347,8 +405,10 @@ class App:
                 for code in codes:
                     self.tree.insert("", "end", values=(kind, code, ecu,
                                                         dtc.describe(code, key)))
+        extra = (f"  {self.code_status}"
+                 if report.codes_unanswered(result) and self.code_status else "")
         self.codes_note.configure(
-            text=report.codes_headline(result),
+            text=report.codes_headline(result) + extra,
             foreground=ERROR_COLOR if report.codes_unanswered(result) else "")
 
     def on_cleared(self, accepted):
@@ -382,6 +442,7 @@ class App:
     def on_error(self, info):
         self.connecting = False
         self.connect_btn.state(["!disabled"])
+        self.detect_btn.state(["!disabled"])
         self.scan_btn.state(["!disabled"])
         self.scan_note.configure(text="")
         self._append(self.log_text, f"ERROR ({info['job']}): {info['message']}")

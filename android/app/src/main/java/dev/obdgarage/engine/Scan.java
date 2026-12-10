@@ -54,6 +54,11 @@ public final class Scan {
         public Map<String, FreezeFrame> freezeFrame = new TreeMap<>();
         public Map<String, Map<String, Object>> live = new TreeMap<>();
         public List<Mode06.Result> mode06;
+        /** K-line cars only: O2 sensor tests (mode 05) and the older mode 06 layout. */
+        public List<OnBoardTests.Value> o2Tests = new ArrayList<>();
+        public List<OnBoardTests.Value> legacyTests = new ArrayList<>();
+        public String protocolText;
+        public String keyWords;
         public List<String> errors = new ArrayList<>();
         public List<Finding> findings = new ArrayList<>();
     }
@@ -114,6 +119,9 @@ public final class Scan {
         Map<String, Map<String, List<String>>> result = new LinkedHashMap<>();
         for (String[] mode : DTC_MODES) {
             List<Elm327.Message> replies = elm.request(mode[1], 12000);
+            if (replies.isEmpty() && !mode[0].equals("permanent")) {
+                replies = elm.request(mode[1], 12000);   // slow K-line modules sometimes miss the first ask
+            }
             if (replies.isEmpty()) {
                 result.put(mode[0], null);
                 continue;
@@ -167,11 +175,14 @@ public final class Scan {
             throws ElmException, TransportException {
         Map<String, Map<String, List<String>>> info = new TreeMap<>();
         Object[][] items = {{0x02, "vin", 17}, {0x04, "calibration_ids", 16}, {0x06, "cvns", 4},
-                {0x0A, "ecu_name", 20}};
+                {0x0A, "ecu_name", 20}, {0x08, "usage_counters", 2}};
         for (Object[] item : items) {
             int number = (Integer) item[0];
             String key = (String) item[1];
             int width = (Integer) item[2];
+            if (number == 0x08 && !elm.isCan()) {
+                continue;   // in-use counters have a fixed layout only on CAN
+            }
             List<Elm327.Message> replies = new ArrayList<>(
                     elm.request(String.format(Locale.ROOT, "09%02X", number), 12000));
             replies.sort(Comparator.comparing((Elm327.Message m) -> m.ecu)
@@ -191,6 +202,12 @@ public final class Scan {
                     value.add(text.length() > 17 ? text.substring(text.length() - 17) : text);
                 } else if (key.equals("ecu_name")) {
                     value.add(ascii(data));
+                } else if (key.equals("usage_counters")) {
+                    // pairs: conditions met for monitoring, then ignition cycles, then per-monitor counts
+                    if (data.size() >= 4) {
+                        value.add("ignition cycles " + (data.get(2) * 256 + data.get(3)));
+                        value.add("monitoring conditions met " + (data.get(0) * 256 + data.get(1)));
+                    }
                 } else if (key.equals("cvns")) {
                     for (int i = 0; i + 3 < data.size(); i += 4) {
                         value.add(String.format(Locale.ROOT, "%02X%02X%02X%02X", data.get(i),
@@ -306,6 +323,8 @@ public final class Scan {
         int protocol = elm.connect(car.protocols, t -> status.accept("      " + t));
         result.protocolNumber = protocol;
         result.protocolName = Elm327.PROTOCOL_NAMES.getOrDefault(protocol, "?");
+        result.protocolText = elm.adapterText("ATDP");
+        result.keyWords = elm.isCan() ? null : elm.adapterText("ATKW");
         Map<String, Set<Integer>> supported = supportedPids(elm);
         result.supported = supported;
         result.vehicle = step(result, status, 3, "Vehicle information", () -> readVehicleInfo(elm),
@@ -342,8 +361,16 @@ public final class Scan {
             }
             return values;
         }, new TreeMap<String, Map<String, Object>>());
-        result.mode06 = step(result, status, 8, "On-board test results (mode 06)",
+        result.mode06 = step(result, status, 8, "On-board test results",
                 () -> readMode06(elm), null);
+        if (!elm.isCan()) {
+            try {
+                result.o2Tests = OnBoardTests.o2Tests(elm);
+                result.legacyTests = OnBoardTests.legacyMode06(elm);
+            } catch (ElmException e) {
+                result.errors.add("On-board test results: " + e.getMessage());
+            }
+        }
         result.findings = interpret(result, car);
         return result;
     }
@@ -446,6 +473,15 @@ public final class Scan {
         if (result.dtcs.get("stored") == null || result.dtcs.get("pending") == null) {
             findings.add(new Finding("warn",
                     "Fault codes could not be read completely; do not treat this as 'no codes'."));
+            if (!result.status.isEmpty()) {
+                int count = 0;
+                for (Monitors.Status s : result.status.values()) {
+                    count += s.dtcCount;
+                }
+                findings.add(new Finding("info", "The car's own status counts " + count
+                        + " stored code(s), check-engine light " + (mil ? "on" : "off")
+                        + ". That is only a count, not the list."));
+            }
         } else if (codes.isEmpty()) {
             findings.add(new Finding("ok", "No fault codes reported by the modules that answered."));
         }
@@ -486,8 +522,26 @@ public final class Scan {
                             + " °C after 15+ minutes: suspect the thermostat or temperature sensor."));
                 } else {
                     findings.add(new Finding("info", "Engine not warm yet (" + fmt(coolant)
-                            + " °C); some checks were skipped."));
+                            + " °C): fuel trim and idle checks were skipped. Scan again at about 80 °C."));
                 }
+            }
+        }
+        if (running) {
+            for (Map.Entry<String, Object> e : live.entrySet()) {
+                if (e.getKey().startsWith("o2_nb_")) {
+                    String text = String.valueOf(e.getValue());
+                    double volts2 = Double.parseDouble(text.substring(0, text.indexOf(' ')));
+                    if (volts2 > 1.0) {
+                        findings.add(new Finding("warn", "O2 sensor " + e.getKey().substring(6) + " reads "
+                                + fmt(volts2) + " V, above the usual 0.1-0.9 V. Check again with a warm engine; "
+                                + "if it stays high, suspect the sensor or its wiring."));
+                    }
+                }
+            }
+        }
+        for (OnBoardTests.Value t : result.o2Tests) {
+            if (Boolean.FALSE.equals(t.passed)) {
+                findings.add(new Finding("warn", "O2 test outside limits: " + t.test + " = " + t.value + "."));
             }
         }
 
@@ -532,8 +586,14 @@ public final class Scan {
             out.append("> **SIMULATED DATA - not from a real car.**\n\n");
         }
         out.append("- Scanned: ").append(r.time).append('\n');
-        out.append("- Adapter: ").append(r.adapterVersion).append(" via ").append(r.link).append('\n');
+        out.append("- Adapter: ").append(r.adapterVersion).append(" via ").append(scrub(r.link)).append('\n');
         out.append("- Protocol: ").append(r.protocolName).append('\n');
+        if (r.protocolText != null) {
+            out.append("- Adapter calls the protocol: ").append(r.protocolText).append('\n');
+        }
+        if (r.keyWords != null) {
+            out.append("- K-line key words: ").append(r.keyWords).append('\n');
+        }
         out.append("- Battery: ").append(r.voltage == null ? "?" : Pids.format(r.voltage)).append(" V\n");
         out.append("\n## Findings\n\n");
         Map<String, String> marks = new LinkedHashMap<>();
@@ -604,9 +664,27 @@ public final class Scan {
             out.append('\n');
         }
 
+        if (!r.o2Tests.isEmpty()) {
+            out.append("## O2 sensor tests (mode 05)\n\n");
+            for (OnBoardTests.Value t : r.o2Tests) {
+                out.append("- ").append(t.test).append(": ").append(t.value)
+                        .append(t.limits.isEmpty() ? "" : " (" + t.limits + ")")
+                        .append(Boolean.FALSE.equals(t.passed) ? "  FAIL" : "").append('\n');
+            }
+            out.append('\n');
+        }
+        if (!r.legacyTests.isEmpty()) {
+            out.append("## Mode 06 (K-line, raw maker-specific numbers)\n\n");
+            for (OnBoardTests.Value t : r.legacyTests) {
+                out.append("- ").append(t.test).append(": ").append(t.value).append(" (").append(t.limits)
+                        .append(")\n");
+            }
+            out.append('\n');
+        }
+
         out.append("## Mode 06\n\n");
         if (r.mode06 == null) {
-            out.append("Not read (only available on CAN cars in this app).\n");
+            out.append("CAN-format test results are not available on this car.\n");
         } else if (r.mode06.isEmpty()) {
             out.append("No results reported.\n");
         } else {
@@ -619,6 +697,13 @@ public final class Scan {
             }
         }
         return out.toString();
+    }
+
+    /** Remove Bluetooth addresses, so a shared report does not identify the adapter. */
+    public static String scrub(String text) {
+        return text == null ? null : text
+                .replaceAll("\\s*\\(([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\\)", "")
+                .replaceAll("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", "(address hidden)");
     }
 
     /** File name for a saved report; simulated scans are marked so they are never mistaken for real ones. */

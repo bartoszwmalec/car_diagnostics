@@ -232,6 +232,9 @@ public final class EngineTests {
         System.out.println("Fault-code headline and raw traffic log");
         TrafficTests.register();
 
+        System.out.println("Car detection and extra data");
+        DiscoveryTests.register();
+
         System.out.println("Privacy (project files)");
         PrivacyTests.register();
 

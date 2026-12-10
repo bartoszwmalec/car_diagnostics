@@ -82,6 +82,9 @@ public final class Controller {
     private volatile boolean polling;
     private volatile TrafficLog traffic;
     private int samples;
+    private TransportFactory lastFactory;
+    private String lastCar;
+    private boolean reconnected;
     private Elm327 elm;
     private Cars.Car car;
     private List<String> keys = new ArrayList<>();
@@ -152,6 +155,20 @@ public final class Controller {
         submit("dtcs", () -> {
             requireConnection();
             record("-- read fault codes");
+            int count = 0;
+            boolean light = false;
+            boolean answered = false;
+            for (Elm327.Message m : elm.request("0101")) {
+                if (m.data.length >= 6) {
+                    Monitors.Status status = Monitors.decode(m.data, 2);
+                    count += status.dtcCount;
+                    light = light || status.mil;
+                    answered = true;
+                }
+            }
+            // the car's own count, useful when the list itself stays silent
+            emit("codestatus", answered ? "The car itself counts " + count + " stored code(s); "
+                    + "check-engine light " + (light ? "ON" : "off") + "." : null);
             return Scan.readDtcs(elm);
         });
     }
@@ -176,6 +193,22 @@ public final class Controller {
             polling = on && elm != null;
             record(polling ? "-- live polling resumed" : "-- live polling paused");
             return polling;
+        });
+    }
+
+    /** Find out which car this is; remembered maps fingerprint -> car key. */
+    public void identify(TransportFactory factory, Map<String, String> remembered) {
+        submit("identity", () -> {
+            doDisconnect();
+            Elm327 finder = openAdapter(factory, "detect the car");
+            try {
+                return Discovery.identify(finder, remembered, s -> {
+                    record("-- " + s.trim());
+                    emit("log", s);
+                });
+            } finally {
+                finder.close();
+            }
         });
     }
 
@@ -236,10 +269,14 @@ public final class Controller {
                     sample();
                 } catch (ElmException | TransportException e) {
                     fail("poll", e);
+                    reconnectOnce();
                     continue;
                 }
                 quiet(false);
                 samples++;
+                if (samples > RECORDED_SAMPLES) {
+                    reconnected = false;   // the link has been stable again
+                }
                 long pause = SAMPLE_PERIOD_MS - (System.currentTimeMillis() - started);
                 if (pause > 0) {
                     try {
@@ -251,6 +288,16 @@ public final class Controller {
             }
         }
         doDisconnect();
+    }
+
+    /** After a lost link during live data, try one fresh connection before giving up. */
+    private void reconnectOnce() {
+        if (!reconnected && lastFactory != null) {
+            reconnected = true;
+            emit("log", "Link lost - trying once to reconnect...");
+            emit("reconnecting", null);
+            connect(lastFactory, lastCar);
+        }
     }
 
     private void fail(String job, Exception e) {
@@ -288,6 +335,8 @@ public final class Controller {
         }
         elm = e;
         car = chosen;
+        lastFactory = factory;
+        lastCar = carKey;
         Set<Integer> every = new TreeSet<>();
         for (Set<Integer> s : supported.values()) {
             every.addAll(s);

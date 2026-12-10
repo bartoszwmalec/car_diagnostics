@@ -104,5 +104,11 @@ public final class Cars {
                         "P0010", "P0011", "P0012", "P1349"),
                 new WeakSpot("Check the fuel filler cap and EVAP hoses first.", "P0441", "P0455", "P0456"),
                 new WeakSpot("Check for intake leaks and a dirty mass air flow sensor.", "P0171")));
+        // Any other car: wide limits so that nothing car-specific is claimed.
+        ALL.put("other", new Car("other", "Other car (generic OBD-II)",
+                new int[]{6, 7, 8, 9, 5, 4, 3},
+                "Usually under the dashboard on the driver side.",
+                500, 1100, true, 0, 1000, 70, 110, 12.3, 14.9,
+                new String[]{"Generic limits only: no car-specific advice."}));
     }
 }

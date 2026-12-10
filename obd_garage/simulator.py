@@ -4,6 +4,7 @@ import math
 import time
 
 from . import dtc
+from .elm327 import PROTOCOL_NAMES
 from .transport import Transport
 
 
@@ -60,6 +61,9 @@ CARS = {
                                  warmups=4),
             "stored": [], "pending": ["P1259"], "permanent": None, "freeze": None,
             "info": {0x02: ["SIMHONDA000000001"], 0x04: ["SIM-HONDA-D16"]},
+            # K-line mode 05 {tid, sensor, value, min, max}; one is out of limits on purpose
+            "o2_tests": [(5, 1, 20, 0, 25), (8, 1, 170, 0, 0), (7, 2, 60, 0, 40)],
+            "legacy_tests": [(0x01, 0x11, 300, 1000)],  # {tid, component, value, limit}
         }},
     },
     "toyota": {
@@ -71,6 +75,7 @@ CARS = {
                                      warmups=255, extra={0x42: _u16(14250), 0x33: [100],
                                                          0x2F: [140]}),
                 "stored": [], "pending": [], "permanent": [], "freeze": None,
+                "usage": (812, 1043),  # monitoring conditions, ignition cycles
                 "info": {0x02: ["SIMTOYOTA00000001"], 0x04: ["SIM-3ZR-CAL-001"],
                          0x0A: ["ECM-EngineControl"]},
                 "tests": [(0x01, 0x01, 0x0B, 450, 0, 1000), (0x21, 0x80, 0x01, 120, 0, 600),
@@ -85,8 +90,12 @@ CARS = {
 }
 
 
+CARS["honda"]["ecus"][0x10]["pids"].update({0x13: [0x03], 0x14: [90, 140], 0x15: [120, 255]})
+
+
 class SimulatedCar:
     def __init__(self, name, jitter=False):
+        name = "toyota" if name == "other" else name  # generic profile: show the CAN car
         if name not in CARS:
             raise ValueError(f"No simulated car '{name}'")
         self.spec = CARS[name]
@@ -159,6 +168,19 @@ class SimulatedCar:
             return [[0x46, *records]] if records else []
         if mode == 0x09 and args and args[0] in ecu["info"]:
             return self._info(args[0], ecu["info"][args[0]])
+        if mode == 0x09 and args == [0x08] and self.can and ecu.get("usage"):
+            return [[0x49, 0x08, 2, *_u16(ecu["usage"][0]), *_u16(ecu["usage"][1])]]
+        if mode == 0x05 and not self.can and len(args) == 2:
+            tid, sensor = args
+            mine = [t for t in ecu.get("o2_tests", []) if t[1] == sensor]
+            if tid == 0 and mine:
+                return [[0x45, 0, sensor, *_support({t[0] for t in mine}, 0)]]
+            return [[0x45, tid, sensor, *t[2:]] for t in mine if t[0] == tid]
+        if mode == 0x06 and not self.can and args and ecu.get("legacy_tests"):
+            tid, tests = args[0], ecu["legacy_tests"]
+            if tid == 0:
+                return [[0x46, 0, 0xFF, *_support({t[0] for t in tests}, 0)]]
+            return [[0x46, tid, t[1], *_u16(t[2]), *_u16(t[3])] for t in tests if t[0] == tid]
         return []
 
     def _info(self, item, values):
@@ -256,6 +278,10 @@ class SimulatorTransport(Transport):
         elif arg == "DPN":
             number = self._protocol or self.car.spec["protocol"]
             return [("A" if not self._protocol else "") + f"{number:X}"]
+        elif arg == "DP":
+            return [PROTOCOL_NAMES[self.car.spec["protocol"]]]
+        elif arg == "KW":
+            return ["1:08 2:08"]
         elif arg.startswith("SP"):
             self._protocol = int(arg[2:], 16)
         return ["OK"]

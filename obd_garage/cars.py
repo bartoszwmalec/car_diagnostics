@@ -102,4 +102,20 @@ CARS = {
             (("P0171",), "Check for intake leaks and a dirty mass air flow sensor."),
         ),
     ),
+    # Any other car: wide limits so that nothing car-specific is claimed.
+    "other": Car(
+        key="other",
+        title="Other car (generic OBD-II)",
+        protocols=(6, 7, 8, 9, 5, 4, 3),
+        port_location="Usually under the dashboard on the driver side.",
+        idle_rpm=(500, 1100),
+        air_sensor="maf",
+        air_at_idle=(0, 1000),
+        coolant_warm=(70, 110),
+        running_volts=(12.3, 14.9),
+        notes=("Generic limits only: no car-specific advice.",),
+        weak_spots=(),
+    ),
 }
+
+PROFILES = ("audi", "honda", "toyota")  # the cars with their own data

@@ -1,10 +1,11 @@
 """The full diagnostic scan, its interpretation and the saved reports."""
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 
-from . import dtc, mode06, monitors, pids
+from . import dtc, mode06, monitors, onboard, pids
 from .elm327 import CAN_PROTOCOLS, PROTOCOL_NAMES, ElmError
 
 DTC_MODES = (("stored", "03"), ("pending", "07"), ("permanent", "0A"))
@@ -46,6 +47,8 @@ def read_dtcs(elm):
     is_can = elm.protocol in CAN_PROTOCOLS
     for kind, request in DTC_MODES:
         replies = elm.request(request, timeout=12)
+        if not replies and kind != "permanent":
+            replies = elm.request(request, timeout=12)  # slow K-line modules miss the first ask
         if not replies:
             result[kind] = None
             continue
@@ -83,7 +86,10 @@ def read_vehicle_info(elm):
     info = {}
     is_can = elm.protocol in CAN_PROTOCOLS
     for item, key, width in ((0x02, "vin", 17), (0x04, "calibration_ids", 16),
-                             (0x06, "cvns", 4), (0x0A, "ecu_name", 20)):
+                             (0x06, "cvns", 4), (0x0A, "ecu_name", 20),
+                             (0x08, "usage_counters", 2)):
+        if item == 0x08 and not is_can:
+            continue  # in-use counters have a fixed layout only on CAN
         replies = elm.request(f"09{item:02X}", timeout=12)
         per_ecu = {}
         for message in sorted(replies, key=lambda m: (m.ecu, m.data[2:3])):
@@ -94,6 +100,10 @@ def read_vehicle_info(elm):
                 value = _ascii(data)[-17:]
             elif key == "ecu_name":
                 value = _ascii(data)
+            elif key == "usage_counters":
+                value = ([f"ignition cycles {data[2] * 256 + data[3]}",
+                          f"monitoring conditions met {data[0] * 256 + data[1]}"]
+                         if len(data) >= 4 else [])
             elif key == "cvns":
                 value = [bytes(data[i:i + 4]).hex().upper() for i in range(0, len(data) - 3, 4)]
             else:
@@ -174,6 +184,8 @@ def run_scan(elm, car, status=print):
     status("[2/8] Connecting to the control units")
     protocol = elm.connect(car.protocols, status=lambda text: status("      " + text))
     result["protocol"] = {"number": protocol, "name": PROTOCOL_NAMES.get(protocol, "?")}
+    result["protocol_text"] = elm.adapter_text("ATDP")
+    result["key_words"] = None if protocol in CAN_PROTOCOLS else elm.adapter_text("ATKW")
     supported = supported_pids(elm)
     result["supported"] = {ecu: sorted(s) for ecu, s in supported.items()}
     step(3, "Vehicle information", "vehicle", lambda: read_vehicle_info(elm), {})
@@ -197,7 +209,14 @@ def run_scan(elm, car, status=print):
         return values
 
     step(7, "Live data", "live", live, {})
-    step(8, "On-board test results (mode 06)", "mode06", lambda: read_mode06(elm), None)
+    step(8, "On-board test results", "mode06", lambda: read_mode06(elm), None)
+    result["o2_tests"], result["legacy_tests"] = [], []
+    if protocol not in CAN_PROTOCOLS:
+        try:
+            result["o2_tests"] = onboard.o2_tests(elm)
+            result["legacy_tests"] = onboard.legacy_mode06(elm)
+        except ElmError as exc:
+            result["errors"].append(f"On-board test results: {exc}")
     result["findings"] = interpret(result, car)
     return result
 
@@ -257,6 +276,11 @@ def interpret(result, car):
     dtcs = result.get("dtcs") or {}
     if dtcs.get("stored") is None or dtcs.get("pending") is None:
         add("warn", "Fault codes could not be read completely; do not treat this as 'no codes'.")
+        if status:
+            count = sum(s["dtc_count"] for s in status.values())
+            light = "on" if any(s["mil"] for s in status.values()) else "off"
+            add("info", f"The car's own status counts {count} stored code(s), check-engine light "
+                        f"{light}. That is only a count, not the list.")
     elif not codes:
         add("ok", "No fault codes reported by the modules that answered.")
 
@@ -287,7 +311,19 @@ def interpret(result, car):
                 add("warn", f"Coolant only {coolant} °C after 15+ minutes: suspect the "
                             "thermostat or temperature sensor.")
             else:
-                add("info", f"Engine not warm yet ({coolant} °C); some checks were skipped.")
+                add("info", f"Engine not warm yet ({coolant} °C): fuel trim and idle checks were "
+                            "skipped. Scan again at about 80 °C.")
+    if running:
+        for key, value in live.items():
+            if key.startswith("o2_nb_"):
+                volts2 = float(str(value).split()[0])
+                if volts2 > 1.0:
+                    add("warn", f"O2 sensor {key[6:]} reads {volts2:g} V, above the usual "
+                                "0.1-0.9 V. Check again with a warm engine; if it stays high, "
+                                "suspect the sensor or its wiring.")
+    for test in result.get("o2_tests") or []:
+        if test["passed"] is False:
+            add("warn", f"O2 test outside limits: {test['test']} = {test['value']}.")
 
     distance, warmups = live.get("clear_distance"), live.get("warmups")
     if (distance is not None and distance < 100) or (warmups is not None and warmups < 10):
@@ -310,8 +346,11 @@ def to_markdown(result):
         out += ["> **SIMULATED DATA - not from a real car.**", ""]
     out += [
         f"- Scanned: {result['time']}",
-        f"- Adapter: {result['adapter'].get('version', '?')} via {result['adapter']['link']}",
+        f"- Adapter: {result['adapter'].get('version', '?')} via {scrub(result['adapter']['link'])}",
         f"- Protocol: {result['protocol']['name']}",
+        *([f"- Adapter calls the protocol: {result['protocol_text']}"]
+          if result.get("protocol_text") else []),
+        *([f"- K-line key words: {result['key_words']}"] if result.get("key_words") else []),
         f"- Battery: {result.get('voltage')} V",
         "", "## Findings", "",
     ]
@@ -356,9 +395,18 @@ def to_markdown(result):
         out += [_value_line(key, value) for key, value in values.items()]
         out.append("")
 
+    for title, key in (("O2 sensor tests (mode 05)", "o2_tests"),
+                       ("Mode 06 (K-line, raw maker-specific numbers)", "legacy_tests")):
+        if result.get(key):
+            out += [f"## {title}", ""]
+            out += [f"- {t['test']}: {t['value']}"
+                    + (f" ({t['limits']})" if t["limits"] else "")
+                    + ("  FAIL" if t["passed"] is False else "") for t in result[key]]
+            out.append("")
+
     out += ["## Mode 06", ""]
     if result.get("mode06") is None:
-        out.append("Not read (only available on CAN cars in this app).")
+        out.append("CAN-format test results are not available on this car.")
     elif not result["mode06"]:
         out.append("No results reported.")
     else:
@@ -368,6 +416,13 @@ def to_markdown(result):
                 f"| {t['unit']} | {'pass' if t['passed'] else 'FAIL'} |"
                 for t in result["mode06"]]
     return "\n".join(out) + "\n"
+
+
+def scrub(text):
+    """Remove Bluetooth addresses, so a shared report does not identify the adapter."""
+    address = r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}"
+    text = re.sub(r"\s*\(" + address + r"\)", "", text)
+    return re.sub(address, "(address hidden)", text)
 
 
 def _value_line(key, value):

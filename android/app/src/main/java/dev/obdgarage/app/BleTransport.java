@@ -53,7 +53,14 @@ final class BleTransport implements Transport {
     }
 
     static BleTransport open(Context context, BluetoothDevice device) throws TransportException {
-        String label = device.getAddress();
+        String label = "adapter";   // never the address: this text ends up in reports
+        try {
+            if (device.getName() != null) {
+                label = device.getName();
+            }
+        } catch (SecurityException ignored) {
+            // name is only a label
+        }
         BleTransport transport = new BleTransport(label);
         try {
             transport.gatt = device.connectGatt(context, false, transport.callback, BluetoothDevice.TRANSPORT_LE);

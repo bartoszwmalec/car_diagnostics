@@ -12,7 +12,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import pids, report, transport
+from . import discovery, monitors, pids, report, traffic, transport
 from .cars import CARS
 from .elm327 import PROTOCOL_NAMES, Elm327, ElmError
 from .transport import TransportError
@@ -22,6 +22,7 @@ DASHBOARD_KEYS = ("rpm", "speed", "coolant", "load", "stft1", "ltft1", "maf", "m
 BATTERY = "battery"
 SAMPLE_PERIOD = 0.25      # seconds; real adapters are slower than this anyway
 VOLTAGE_PERIOD = 5.0
+RECORDED_SAMPLES = 3     # live rounds written to the traffic log before it goes quiet
 
 _CONNECTION_ERRORS = (ElmError, TransportError)
 
@@ -31,8 +32,12 @@ class Refused(Exception):
 
 
 class Controller:
-    def __init__(self, emit):
+    def __init__(self, emit, log_folder=None):
         self.emit = emit
+        self.traffic = traffic.TrafficLog(log_folder) if log_folder else None
+        self._samples = 0
+        self._last_connect = None
+        self._reconnected = False
         self.elm = None
         self.car = None
         self.keys = []
@@ -50,6 +55,9 @@ class Controller:
 
     def connect(self, spec, car_key):
         self.submit("connected", self._connect, spec, car_key)
+
+    def identify(self, spec, remembered):
+        self.submit("identity", self._identify, spec, remembered)
 
     def disconnect(self):
         self.submit("disconnected", self._disconnect)
@@ -99,17 +107,55 @@ class Controller:
                                         "message": f"Unexpected {type(exc).__name__}: {exc}"})
             elif self.polling:
                 started = time.monotonic()
+                self._quiet(self._samples >= RECORDED_SAMPLES)
                 try:
                     self._sample()
                 except _CONNECTION_ERRORS as exc:
                     self._fail("poll", exc)
+                    self._reconnect_once()
                     continue
+                self._quiet(False)
+                self._samples += 1
+                if self._samples > RECORDED_SAMPLES:
+                    self._reconnected = False  # the link has been stable again
                 pause = SAMPLE_PERIOD - (time.monotonic() - started)
                 if pause > 0:
                     time.sleep(pause)
         self._disconnect()
 
+    def _quiet(self, on):
+        if self.traffic:
+            self.traffic.quiet = on
+
+    def _reconnect_once(self):
+        """After a lost link during live data, try one fresh connection."""
+        if not self._reconnected and self._last_connect:
+            self._reconnected = True
+            self.emit("log", "Link lost - trying once to reconnect...")
+            self.emit("reconnecting", None)
+            self.connect(*self._last_connect)
+
+    def _open(self, spec, purpose):
+        """Open the adapter; real (not simulated) traffic is recorded."""
+        link = transport.open_transport(spec)
+        elm = Elm327(link, log=lambda text: self.emit("log", text))
+        if self.traffic and not getattr(link, "simulated", False):
+            self.traffic.start(f"{purpose} via {link.description}")
+            elm.trace = self.traffic.line
+        return elm
+
+    def _identify(self, spec, remembered):
+        self._disconnect()
+        elm = self._open(spec, "detect the car")
+        try:
+            return discovery.identify(elm, remembered,
+                                      status=lambda text: self.emit("log", text))
+        finally:
+            elm.close()
+
     def _fail(self, job, exc):
+        if self.traffic:
+            self.traffic.problem(f"{job}: {exc}")
         self.emit("error", {"job": job, "message": str(exc)})
         self._disconnect()
         self.emit("disconnected", None)
@@ -119,8 +165,9 @@ class Controller:
     def _connect(self, spec, car_key):
         self._disconnect()
         car = CARS[car_key]
-        link = transport.open_transport(spec)
-        elm = Elm327(link, log=lambda text: self.emit("log", text))
+        self._samples = 0
+        elm = self._open(spec, f"connect to {car_key}")
+        link = elm.transport
         try:
             elm.initialize()
             self.emit("log", f"Adapter: {elm.version}")
@@ -131,6 +178,7 @@ class Controller:
             elm.close()
             raise
         self.elm, self.car = elm, car
+        self._last_connect = (spec, car_key)
         every = set().union(*supported.values()) if supported else set()
         available = {pids.PIDS[c].key for c in every if c in pids.PIDS and c != 0x01}
         self.keys = [k for k in DASHBOARD_KEYS if k in available]
@@ -184,6 +232,13 @@ class Controller:
 
     def _read_dtcs(self):
         self._require_connection()
+        states = [monitors.decode_status(m.data[2:])
+                  for m in self.elm.request("0101") if len(m.data) >= 6]
+        # the car's own count, useful when the list itself stays silent
+        self.emit("codestatus", (
+            f"The car itself counts {sum(s['dtc_count'] for s in states)} stored code(s); "
+            f"check-engine light {'ON' if any(s['mil'] for s in states) else 'off'}.")
+            if states else None)
         return report.read_dtcs(self.elm)
 
     def _clear(self):

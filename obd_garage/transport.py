@@ -94,7 +94,8 @@ def open_rfcomm(mac, channel=1, timeout=15):
         raise TransportError(
             f"Bluetooth connection to {mac} failed ({exc}). Check that the adapter is "
             "plugged in, paired in Windows, and not connected to a phone.") from exc
-    return SocketTransport(sock, f"Bluetooth {mac} channel {channel}")
+    # no address in the description: it ends up in saved reports
+    return SocketTransport(sock, f"Bluetooth (classic, channel {channel})")
 
 
 class SerialTransport(Transport):
@@ -198,7 +199,7 @@ class BleTransport(Transport):
         except Exception as exc:
             self.close()
             raise TransportError(f"Bluetooth LE connection to {target} failed: {exc!r}") from exc
-        self.description = f"Bluetooth LE {target}"
+        self.description = "Bluetooth LE adapter"
 
     def _run(self, coroutine, timeout):
         return self._asyncio.run_coroutine_threadsafe(coroutine, self._loop).result(timeout)

@@ -52,6 +52,12 @@ def _o2_wide_current(d):
     return f"lambda {_u16(d) * 2 / 65536:.3f}, {((d[2] << 8) | d[3]) / 256 - 128:.2f} mA"
 
 
+def _open_this_cycle(d):
+    from .monitors import decode_status
+    names = [name for name, done in decode_status(d)["monitors"].items() if not done]
+    return ", ".join(names) or "none"
+
+
 _FUEL_SYSTEM = {
     0: "not present",
     1: "open loop (cold)",
@@ -132,6 +138,23 @@ PIDS = {p.code: p for p in [
     Pid(0x52, "ethanol", "Ethanol fuel percentage", "%", 1, _percent),
     Pid(0x5C, "oil_temp", "Engine oil temperature", "°C", 1, _temp),
     Pid(0x5E, "fuel_rate", "Engine fuel rate", "L/h", 2, lambda d: round(_u16(d) / 20, 2)),
+    Pid(0x41, "this_cycle", "Monitors still open this drive cycle", "", 4, _open_this_cycle),
+    Pid(0x55, "stft_o2_b1", "Short-term secondary O2 trim B1", "%", 1, _trim),
+    Pid(0x56, "ltft_o2_b1", "Long-term secondary O2 trim B1", "%", 1, _trim),
+    Pid(0x57, "stft_o2_b2", "Short-term secondary O2 trim B2", "%", 1, _trim),
+    Pid(0x58, "ltft_o2_b2", "Long-term secondary O2 trim B2", "%", 1, _trim),
+    Pid(0x59, "rail_pressure_abs", "Fuel rail absolute pressure", "kPa", 2,
+        lambda d: _u16(d) * 10),
+    Pid(0x5A, "pedal_rel", "Relative accelerator pedal position", "%", 1, _percent),
+    Pid(0x5D, "injection_timing", "Fuel injection timing", "°", 2,
+        lambda d: round(_u16(d) / 128 - 210, 2)),
+    Pid(0x61, "torque_demand", "Driver demanded torque", "%", 1, lambda d: d[0] - 125),
+    Pid(0x62, "torque_actual", "Actual engine torque", "%", 1, lambda d: d[0] - 125),
+    Pid(0x63, "torque_reference", "Engine reference torque", "Nm", 2, _u16),
+    Pid(0x66, "maf_sensor", "Mass air flow sensor A", "g/s", 3,
+        lambda d: round((d[1] * 256 + d[2]) / 32, 2)),
+    Pid(0x67, "coolant_sensor", "Coolant temperature sensor 1", "°C", 2, lambda d: d[1] - 40),
+    Pid(0x68, "iat_sensor", "Intake air temperature sensor 1", "°C", 2, lambda d: d[1] - 40),
 ]}
 
 BY_KEY = {p.key: p for p in PIDS.values()}

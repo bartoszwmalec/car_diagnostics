@@ -23,6 +23,9 @@ public final class Simulator {
         String freeze;
         Map<Integer, List<String>> info = new HashMap<>();
         List<int[]> tests = new ArrayList<>();  // {mid, tid, uas, value, low, high}
+        List<int[]> o2Tests = new ArrayList<>();      // K-line mode 05: {tid, sensor, value, min, max}
+        List<int[]> legacyTests = new ArrayList<>();  // K-line mode 06: {tid, component, value, limit}
+        int[] usage;                                  // CAN mode 09 08: {conditions, ignition cycles}
     }
 
     static final class CarSpec {
@@ -109,6 +112,13 @@ public final class Simulator {
         Ecu h = new Ecu();
         h.pids = engine(new int[]{0x00, 0x07, 0x65, 0x04}, 88, 1.6, -2.3, 720, null, 31, 0, 85, 4);
         h.pending = list("P1259");
+        h.pids.put(0x13, new int[]{0x03});
+        h.pids.put(0x14, new int[]{90, 140});
+        h.pids.put(0x15, new int[]{120, 255});
+        h.o2Tests.add(new int[]{5, 0x01, 20, 0, 25});
+        h.o2Tests.add(new int[]{8, 0x01, 170, 0, 0});
+        h.o2Tests.add(new int[]{7, 0x02, 60, 0, 40});   // outside its limits on purpose
+        h.legacyTests.add(new int[]{0x01, 0x11, 300, 1000});
         h.info.put(0x02, list("SIMHONDA000000001"));
         h.info.put(0x04, list("SIM-HONDA-D16"));
         honda.ecus.put(0x10, h);
@@ -123,6 +133,7 @@ public final class Simulator {
         t.pids.put(0x33, new int[]{100});
         t.pids.put(0x2F, new int[]{140});
         t.permanent = new ArrayList<>();
+        t.usage = new int[]{812, 1043};
         t.info.put(0x02, list("SIMTOYOTA00000001"));
         t.info.put(0x04, list("SIM-3ZR-CAL-001"));
         t.info.put(0x0A, list("ECM-EngineControl"));
@@ -279,6 +290,37 @@ public final class Simulator {
                 }
             } else if (mode == 0x09 && arg >= 0 && ecu.info.containsKey(arg)) {
                 out.addAll(info(arg, ecu.info.get(arg)));
+            } else if (mode == 0x09 && arg == 0x08 && can && ecu.usage != null) {
+                out.add(cat(new int[]{0x49, 0x08, 2}, cat(u16(ecu.usage[0]), u16(ecu.usage[1]))));
+            } else if (mode == 0x05 && !can && request.length == 3) {
+                int sensor = request[2];
+                TreeSet<Integer> ids = new TreeSet<>();
+                for (int[] test : ecu.o2Tests) {
+                    if (test[1] == sensor) {
+                        ids.add(test[0]);
+                    }
+                }
+                if (arg == 0 && !ids.isEmpty()) {
+                    out.add(cat(new int[]{0x45, 0, sensor}, support(ids, 0)));
+                }
+                for (int[] test : ecu.o2Tests) {
+                    if (test[0] == arg && test[1] == sensor) {
+                        out.add(new int[]{0x45, arg, sensor, test[2], test[3], test[4]});
+                    }
+                }
+            } else if (mode == 0x06 && !can && arg >= 0 && !ecu.legacyTests.isEmpty()) {
+                TreeSet<Integer> ids = new TreeSet<>();
+                for (int[] test : ecu.legacyTests) {
+                    ids.add(test[0]);
+                }
+                if (arg == 0) {
+                    out.add(cat(new int[]{0x46, 0, 0xFF}, support(ids, 0)));
+                }
+                for (int[] test : ecu.legacyTests) {
+                    if (test[0] == arg) {
+                        out.add(cat(new int[]{0x46, arg, test[1]}, cat(u16(test[2]), u16(test[3]))));
+                    }
+                }
             }
             return out;
         }
@@ -389,7 +431,8 @@ public final class Simulator {
         public final List<String> history = new ArrayList<>();
 
         public SimTransport(String carKey, boolean jitter) {
-            CarSpec spec = buildCars().get(carKey);
+            // the generic "other" profile has no car of its own; demonstrate it with the CAN one
+            CarSpec spec = buildCars().get("other".equals(carKey) ? "toyota" : carKey);
             if (spec == null) {
                 throw new IllegalArgumentException("No simulated car '" + carKey + "'");
             }
@@ -499,6 +542,12 @@ public final class Simulator {
             } else if (arg.equals("DPN")) {
                 int number = protocol != 0 ? protocol : car.spec.protocol;
                 reply.add((protocol == 0 ? "A" : "") + Integer.toHexString(number).toUpperCase(Locale.ROOT));
+                return reply;
+            } else if (arg.equals("DP")) {
+                reply.add(Elm327.PROTOCOL_NAMES.get(car.spec.protocol));
+                return reply;
+            } else if (arg.equals("KW")) {
+                reply.add("1:08 2:08");
                 return reply;
             } else if (arg.startsWith("SP")) {
                 protocol = Integer.parseInt(arg.substring(2), 16);

@@ -65,6 +65,16 @@ class Window(unittest.TestCase):
         rows = [self.app.tree.item(i, "values") for i in self.app.tree.get_children()]
         self.assertIn(("stored", "P0171", "10", "System too lean (bank 1)"), rows)
 
+    def test_detect_car_selects_the_matching_profile(self):
+        self.app.adapter_box.set("Simulator (demo, no hardware)")
+        self.app.car_box.current(1)  # the simulator plays the Civic
+        self.app.detect_car()
+        self.until(lambda: self.app.identity is not None)
+        self.assertEqual(self.app.identity["match"], "honda")
+        self.assertEqual(self.app.car_box.current(), 1)
+        self.assertIn("Probably", self.app.status.get())
+        self.assertFalse(self.app.connected)
+
     def test_unanswered_code_read_is_not_headlined_as_clean(self):
         self.app.on_dtcs({"stored": None, "pending": None, "permanent": None})
         text = self.app.codes_note.cget("text")

@@ -329,6 +329,13 @@ public final class Elm327 {
         return m.find() ? Double.valueOf(m.group(1)) : null;
     }
 
+    /** The adapter's text answer to an AT query, or null if it has none. */
+    public String adapterText(String command) throws ElmException, TransportException {
+        List<String> reply = command(command, 5000);
+        String text = String.join(" ", reply).trim();
+        return text.isEmpty() || reply.contains("?") || text.equalsIgnoreCase("OK") ? null : text;
+    }
+
     /** Try the given protocols, then automatic search. Returns the protocol number. */
     public int connect(int[] protocols, Consumer<String> status) throws ElmException, TransportException {
         List<Integer> order = new ArrayList<>();
