@@ -52,6 +52,7 @@ import dev.obdgarage.engine.Elm327;
 import dev.obdgarage.engine.Pids;
 import dev.obdgarage.engine.Scan;
 import dev.obdgarage.engine.Simulator;
+import dev.obdgarage.engine.TrafficLog;
 
 /**
  * The single screen of OBD Garage. Private by design: no ads, no analytics, no accounts.
@@ -95,6 +96,7 @@ public final class MainActivity extends Activity {
     private final Map<String, ArrayDeque<Double>> history = new LinkedHashMap<>();
 
     private Controller controller;
+    private TrafficLog traffic;
     private ArrayAdapter<String> adapterChoices;
     private Spinner carSpinner;
     private Spinner adapterSpinner;
@@ -132,6 +134,8 @@ public final class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);   // private to this app and phone
         controller = new Controller((name, payload) -> ui.post(() -> onEvent(name, payload)));
+        traffic = new TrafficLog(new File(getFilesDir(), "traffic"));
+        controller.setTrafficLog(traffic);
         setContentView(buildUi());
         int lastCar = carKeys.indexOf(prefs.getString(PREF_CAR, ""));
         if (lastCar >= 0) {
@@ -332,6 +336,15 @@ public final class MainActivity extends Activity {
 
     private View buildLog() {
         LinearLayout page = column();
+        LinearLayout row = new LinearLayout(this);
+        row.addView(button("Share raw log", v -> shareRawLog()),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(button("Delete raw logs", v -> confirmDeleteLogs()),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        page.addView(row);
+        page.addView(text("What the app and adapter say to each other is recorded on this phone only, for "
+                + "troubleshooting. The VIN and adapter address are left out.", 12,
+                Color.parseColor("#555555"), false));
         logText = text("Adapter messages appear here.", 12, Color.parseColor("#333333"), false);
         logText.setTypeface(Typeface.MONOSPACE);
         logText.setTextIsSelectable(true);
@@ -704,6 +717,29 @@ public final class MainActivity extends Activity {
         startActivity(Intent.createChooser(send, "Share report"));   // you choose where it goes
     }
 
+    private void shareRawLog() {
+        String body = traffic.shareText(100_000);   // larger texts cannot be handed to other apps
+        if (body == null) {
+            Toast.makeText(this, "Nothing recorded yet. Connect first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_SUBJECT, "OBD Garage raw adapter log");
+        send.putExtra(Intent.EXTRA_TEXT, body);
+        startActivity(Intent.createChooser(send, "Share raw log"));   // you choose where it goes
+    }
+
+    private void confirmDeleteLogs() {
+        new AlertDialog.Builder(this).setTitle("Delete raw logs")
+                .setMessage("Delete all recorded adapter traffic from this phone? Scan reports are kept.")
+                .setPositiveButton("Delete", (d, w) -> {
+                    traffic.deleteAll();
+                    Toast.makeText(this, "Raw logs deleted.", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
     // -- events from the worker ------------------------------------------------------------------
 
     @SuppressWarnings("unchecked")
@@ -864,7 +900,6 @@ public final class MainActivity extends Activity {
 
     private void onDtcs(Map<String, Map<String, List<String>>> result) {
         StringBuilder sb = new StringBuilder();
-        int total = 0;
         String make = car == null ? null : car.key;
         for (Map.Entry<String, Map<String, List<String>>> kind : result.entrySet()) {
             String title = kind.getKey().substring(0, 1).toUpperCase(Locale.ROOT) + kind.getKey().substring(1);
@@ -877,7 +912,6 @@ public final class MainActivity extends Activity {
             for (Map.Entry<String, List<String>> e : kind.getValue().entrySet()) {
                 for (String code : e.getValue()) {
                     any = true;
-                    total++;
                     sb.append("  ").append(code).append("  [module ").append(e.getKey()).append("]\n    ")
                             .append(Dtc.describe(code, make)).append('\n');
                 }
@@ -885,7 +919,8 @@ public final class MainActivity extends Activity {
             sb.append(any ? "\n" : "  none\n\n");
         }
         codesText.setText(sb.toString().trim());
-        codesNote.setText(total == 0 ? "No codes reported" : total + " code(s) found");
+        codesNote.setText(Scan.codesHeadline(result));
+        codesNote.setTextColor(Scan.codesUnanswered(result) ? RED : INK);
     }
 
     private void onScan(Scan.Result result) {

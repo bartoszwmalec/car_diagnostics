@@ -102,6 +102,18 @@ class Scans(unittest.TestCase):
         elm.initialize()
         self.assertEqual(elm.connect((6, 5)), 3)  # found by automatic search
 
+    def test_headline_never_claims_no_codes_without_an_answer(self):
+        silent = {"stored": None, "pending": None, "permanent": None}
+        self.assertIn("NOT", report.codes_headline(silent))
+        self.assertNotIn("No codes", report.codes_headline(silent))
+        self.assertIn("NOT", report.codes_headline({"stored": {}, "pending": None}))
+        self.assertEqual(report.codes_headline({"stored": {"10": []}, "pending": {"10": []},
+                                                "permanent": None}), "No codes reported")
+        self.assertEqual(report.codes_headline({"stored": {"10": ["P0171"]}, "pending": {}}),
+                         "1 code(s) found")
+        self.assertIn("may be more", report.codes_headline({"stored": {"10": ["P0171"]},
+                                                            "pending": None}))
+
     def test_unreadable_codes_are_not_reported_as_clean(self):
         findings = report.interpret({"dtcs": {"stored": None, "pending": None}}, CARS["audi"])
         texts = " ".join(text for _, text in findings)

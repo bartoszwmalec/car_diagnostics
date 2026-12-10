@@ -62,6 +62,7 @@ public final class Elm327 {
     private final Transport transport;
     private final Consumer<String> log;
     private final boolean verbose;
+    private Consumer<String> trace = s -> { };
     private int protocol = -1;
     private String version = "";
     private final List<String> unsupported = new ArrayList<>();
@@ -74,6 +75,11 @@ public final class Elm327 {
 
     public Transport transport() {
         return transport;
+    }
+
+    /** Receives every command, reply and communication problem (see TrafficLog). */
+    public void setTrace(Consumer<String> trace) {
+        this.trace = trace == null ? s -> { } : trace;
     }
 
     public int protocol() {
@@ -196,15 +202,32 @@ public final class Elm327 {
 
     private void drain() throws TransportException {
         for (int i = 0; i < 20; i++) {
-            if (transport.read(10).length == 0) {
+            byte[] stray = transport.read(10);
+            if (stray.length == 0) {
                 return;
             }
+            trace.accept("!! unexpected bytes before the next command: " + printable(stray));
         }
+    }
+
+    private static String printable(byte[] bytes) {
+        return new String(bytes, StandardCharsets.ISO_8859_1)
+                .replace("\r", "\\r").replace("\n", "\\n").replace("\0", "\\0");
     }
 
     /** Send one line and return the reply lines up to the '>' prompt. */
     public List<String> command(String text, int timeoutMs) throws ElmException, TransportException {
+        try {
+            return exchange(text, timeoutMs);
+        } catch (TransportException e) {
+            trace.accept("!! " + e.getMessage());
+            throw e;
+        }
+    }
+
+    private List<String> exchange(String text, int timeoutMs) throws ElmException, TransportException {
         drain();
+        trace.accept(">> " + text);
         if (verbose) {
             log.accept("  >> " + text);
         }
@@ -215,6 +238,8 @@ public final class Elm327 {
         while (!prompt) {
             long remaining = deadline - System.currentTimeMillis();
             if (remaining <= 0) {
+                trace.accept("!! no complete answer within " + timeoutMs + " ms"
+                        + (buffer.size() > 0 ? "; received: " + printable(buffer.toByteArray()) : ""));
                 throw new ElmException("No answer to '" + text + "' within " + timeoutMs / 1000 + " s");
             }
             byte[] chunk = transport.read((int) Math.min(remaining, 500));
@@ -236,6 +261,12 @@ public final class Elm327 {
         }
         if (!lines.isEmpty() && lines.get(0).replace(" ", "").equalsIgnoreCase(text.replace(" ", ""))) {
             lines.remove(0);   // command echo, before ATE0 takes effect
+        }
+        for (String line : lines) {
+            trace.accept("<< " + line);
+        }
+        if (lines.isEmpty()) {
+            trace.accept("<< (empty)");
         }
         if (verbose) {
             for (String line : lines) {

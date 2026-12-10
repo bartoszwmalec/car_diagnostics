@@ -231,7 +231,8 @@ def cmd_clear(args):
             return 1
         current = report.read_dtcs(elm)
         listed = sorted({c for per in current.values() if per for cs in per.values() for c in cs})
-        print("Current codes: " + (", ".join(listed) or "none"))
+        print("Current codes: " + report.codes_headline(current)
+              + (f" - {', '.join(listed)}" if listed else ""))
         print("Clearing erases codes, the freeze frame, readiness monitors and test results.\n"
               "It does not repair anything. Run 'scan' first to keep a copy.")
         if input("Type CLEAR to continue: ").strip() != "CLEAR":

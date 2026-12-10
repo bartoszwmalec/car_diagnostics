@@ -6,10 +6,18 @@ adapters), written from scratch in Java with the Android framework only.
 It is not a copy of, and has no connection with, any other OBD app. The OBD protocol
 engine is the same one as in the Windows version, ported to Java.
 
-**Status: the engine, controller and privacy checks are tested on the PC with a simulator,
-and the app has been run on a Samsung Galaxy S24+ using the simulator (connect, live
-dashboard, fault codes, full scan, log, disconnect). It has not yet been tried with a real
-adapter or in a car.**
+**Status: tested on the PC with a simulator and run on a Samsung Galaxy S24+. First real
+test (2005 Civic, 10 December 2026): connecting, scanning and live data worked, but the car
+did not answer the fault-code requests; the raw traffic log was added to find out why.
+The Audi and Toyota have not been tried.**
+
+## Raw traffic log
+
+Every command and reply between app and adapter is recorded in the app's private storage
+(one file per connection, the last 10 kept, 2 MB at most each). The VIN and Bluetooth
+address are removed before writing. Live polling is recorded for the first three rounds,
+then only if something goes wrong. On the **Log** tab, **Share raw log** sends it to an
+app you choose and **Delete raw logs** removes it.
 
 ## What it does
 
@@ -60,7 +68,7 @@ folder in Android Studio.
 .\run-engine-tests.cmd
 ```
 
-Compiles the engine and runs 33 tests (decoding, scans of the three simulated cars, the
+Compiles the engine and runs 40 tests (decoding, scans of the three simulated cars, the
 safety rules for clearing codes, the controller, and the privacy checks). No phone needed.
 
 ## Install on a phone

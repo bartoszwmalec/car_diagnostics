@@ -128,6 +128,30 @@ public final class Scan {
         return result;
     }
 
+    /**
+     * One line summing up a fault-code read. It never says "no codes" unless the car actually
+     * answered. "permanent" is left out of that test: older cars do not have that list.
+     */
+    public static String codesHeadline(Map<String, Map<String, List<String>>> dtcs) {
+        int total = 0;
+        for (Map<String, List<String>> perEcu : dtcs.values()) {
+            if (perEcu != null) {
+                for (List<String> codes : perEcu.values()) {
+                    total += codes.size();
+                }
+            }
+        }
+        boolean unanswered = codesUnanswered(dtcs);
+        if (total > 0) {
+            return total + " code(s) found" + (unanswered ? " (a list got no answer: there may be more)" : "");
+        }
+        return unanswered ? "Codes could NOT be read. This is not an all-clear." : "No codes reported";
+    }
+
+    public static boolean codesUnanswered(Map<String, Map<String, List<String>>> dtcs) {
+        return dtcs.get("stored") == null || dtcs.get("pending") == null;
+    }
+
     private static String ascii(List<Integer> data) {
         StringBuilder sb = new StringBuilder();
         for (int b : data) {

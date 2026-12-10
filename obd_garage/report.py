@@ -57,6 +57,23 @@ def read_dtcs(elm):
     return result
 
 
+def codes_unanswered(dtcs):
+    """True when the stored or pending list got no answer ("permanent" is optional)."""
+    return dtcs.get("stored") is None or dtcs.get("pending") is None
+
+
+def codes_headline(dtcs):
+    """One line summing up a code read; never "no codes" unless the car answered."""
+    total = sum(len(codes) for per_ecu in dtcs.values() if per_ecu
+                for codes in per_ecu.values())
+    if total:
+        more = " (a list got no answer: there may be more)" if codes_unanswered(dtcs) else ""
+        return f"{total} code(s) found{more}"
+    if codes_unanswered(dtcs):
+        return "Codes could NOT be read. This is not an all-clear."
+    return "No codes reported"
+
+
 def _ascii(data):
     return "".join(chr(b) for b in data if 32 <= b < 127).strip()
 

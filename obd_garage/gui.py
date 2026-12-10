@@ -13,7 +13,7 @@ from collections import deque
 from datetime import datetime
 from tkinter import messagebox, ttk
 
-from . import cli, dtc, pids, transport
+from . import cli, dtc, pids, report, transport
 from .cars import CARS
 from .session import BATTERY, Controller
 
@@ -337,7 +337,6 @@ class App:
 
     def on_dtcs(self, result):
         self.tree.delete(*self.tree.get_children())
-        total = 0
         key = self.car.key if self.car else None
         for kind, per_ecu in result.items():
             if per_ecu is None:
@@ -346,10 +345,11 @@ class App:
                 continue
             for ecu, codes in per_ecu.items():
                 for code in codes:
-                    total += 1
                     self.tree.insert("", "end", values=(kind, code, ecu,
                                                         dtc.describe(code, key)))
-        self.codes_note.configure(text=f"{total} code(s) found" if total else "No codes reported")
+        self.codes_note.configure(
+            text=report.codes_headline(result),
+            foreground=ERROR_COLOR if report.codes_unanswered(result) else "")
 
     def on_cleared(self, accepted):
         self.codes_note.configure(

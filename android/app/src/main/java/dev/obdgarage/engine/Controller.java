@@ -73,12 +73,15 @@ public final class Controller {
             "maf", "map", "throttle", "iat", "timing"};
     private static final long SAMPLE_PERIOD_MS = 250;
     private static final long VOLTAGE_PERIOD_MS = 5000;
+    private static final int RECORDED_SAMPLES = 3;
     private static final Job STOP = new Job("stop", null);
 
     private final Listener listener;
     private final LinkedBlockingQueue<Job> jobs = new LinkedBlockingQueue<>();
     private final Thread thread;
     private volatile boolean polling;
+    private volatile TrafficLog traffic;
+    private int samples;
     private Elm327 elm;
     private Cars.Car car;
     private List<String> keys = new ArrayList<>();
@@ -89,6 +92,46 @@ public final class Controller {
         thread = new Thread(this::run, "obd-worker");
         thread.setDaemon(true);
         thread.start();
+    }
+
+    /** Record the raw adapter traffic of later connections in this log. */
+    public void setTrafficLog(TrafficLog log) {
+        traffic = log;
+    }
+
+    private void record(String line) {
+        TrafficLog log = traffic;
+        if (log != null) {
+            log.line(line);
+        }
+    }
+
+    private void quiet(boolean on) {
+        TrafficLog log = traffic;
+        if (log != null) {
+            log.setQuiet(on);
+        }
+    }
+
+    /** Open the adapter, starting a new traffic session that also notes a failure to open. */
+    private Elm327 openAdapter(TransportFactory factory, String purpose) throws TransportException {
+        TrafficLog log = traffic;
+        Transport link;
+        try {
+            link = factory.open();
+        } catch (TransportException e) {
+            if (log != null) {
+                log.startSession(purpose + " (adapter did not open)");
+                log.line("!! " + e.getMessage());
+            }
+            throw e;
+        }
+        Elm327 opened = new Elm327(link, false, s -> emit("log", s));
+        if (log != null) {
+            log.startSession(purpose + " via " + link.description());
+            opened.setTrace(log::line);
+        }
+        return opened;
     }
 
     // -- thread-safe requests ------------------------------------------------------------
@@ -108,6 +151,7 @@ public final class Controller {
     public void readDtcs() {
         submit("dtcs", () -> {
             requireConnection();
+            record("-- read fault codes");
             return Scan.readDtcs(elm);
         });
     }
@@ -119,13 +163,18 @@ public final class Controller {
     public void scan() {
         submit("scan", () -> {
             requireConnection();
-            return Scan.run(elm, car, s -> emit("log", s));
+            record("-- full scan");
+            return Scan.run(elm, car, s -> {
+                record("-- " + s.trim());
+                emit("log", s);
+            });
         });
     }
 
     public void setPolling(boolean on) {
         submit("polling", () -> {
             polling = on && elm != null;
+            record(polling ? "-- live polling resumed" : "-- live polling paused");
             return polling;
         });
     }
@@ -133,7 +182,7 @@ public final class Controller {
     public void probeAdapter(TransportFactory factory) {
         submit("adapter", () -> {
             doDisconnect();
-            Elm327 probe = new Elm327(factory.open(), false, s -> emit("log", s));
+            Elm327 probe = openAdapter(factory, "adapter test");
             try {
                 return probe.probe();
             } finally {
@@ -172,6 +221,7 @@ public final class Controller {
                 try {
                     emit(job.name, job.body.run());
                 } catch (Refused e) {
+                    record("-- refused: " + e.getMessage());
                     emit("notice", e.getMessage());
                 } catch (ElmException | TransportException e) {
                     fail(job.name, e);
@@ -181,12 +231,15 @@ public final class Controller {
                 }
             } else if (polling) {
                 long started = System.currentTimeMillis();
+                quiet(samples >= RECORDED_SAMPLES);   // record the first rounds, then only on trouble
                 try {
                     sample();
                 } catch (ElmException | TransportException e) {
                     fail("poll", e);
                     continue;
                 }
+                quiet(false);
+                samples++;
                 long pause = SAMPLE_PERIOD_MS - (System.currentTimeMillis() - started);
                 if (pause > 0) {
                     try {
@@ -201,6 +254,10 @@ public final class Controller {
     }
 
     private void fail(String job, Exception e) {
+        TrafficLog log = traffic;
+        if (log != null) {
+            log.problem(job + ": " + e.getMessage());
+        }
         emit("error", new ErrorInfo(job, e.getMessage()));
         doDisconnect();
         emit("disconnected", null);
@@ -212,8 +269,9 @@ public final class Controller {
             throws ElmException, TransportException {
         doDisconnect();
         Cars.Car chosen = Cars.ALL.get(carKey);
-        Transport link = factory.open();
-        Elm327 e = new Elm327(link, false, s -> emit("log", s));
+        samples = 0;
+        Elm327 e = openAdapter(factory, "connect to " + carKey);
+        Transport link = e.transport();
         Map<String, Set<Integer>> supported;
         int protocol;
         Double voltage;
@@ -224,6 +282,7 @@ public final class Controller {
             supported = Scan.supportedPids(e);
             voltage = e.voltage();
         } catch (ElmException | TransportException | RuntimeException ex) {
+            record("!! connect failed: " + ex.getMessage());
             e.close();
             throw ex;
         }
@@ -256,9 +315,11 @@ public final class Controller {
 
     private Object doDisconnect() {
         polling = false;
+        quiet(false);
         if (elm != null) {
             Elm327 old = elm;
             elm = null;
+            record("-- disconnect");
             old.close();
         }
         return null;

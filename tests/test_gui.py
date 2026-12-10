@@ -65,6 +65,12 @@ class Window(unittest.TestCase):
         rows = [self.app.tree.item(i, "values") for i in self.app.tree.get_children()]
         self.assertIn(("stored", "P0171", "10", "System too lean (bank 1)"), rows)
 
+    def test_unanswered_code_read_is_not_headlined_as_clean(self):
+        self.app.on_dtcs({"stored": None, "pending": None, "permanent": None})
+        text = self.app.codes_note.cget("text")
+        self.assertIn("NOT", text)
+        self.assertNotIn("No codes", text)
+
     def test_clear_refused_while_running_shows_notice(self):
         self.connect(0)
         self.app.clear_codes()
