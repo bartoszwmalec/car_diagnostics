@@ -304,6 +304,19 @@ public final class Scan {
         }
     }
 
+    private static boolean stillAnswers(Elm327 elm) throws TransportException {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                if (!elm.request("0100").isEmpty()) {
+                    return true;
+                }
+            } catch (ElmException e) {
+                // try once more, then reconnect
+            }
+        }
+        return false;
+    }
+
     /** Run all eight steps. Throws ElmException if the car cannot be reached at all. */
     public static Result run(Elm327 elm, Cars.Car car, Consumer<String> statusCallback)
             throws ElmException, TransportException {
@@ -315,12 +328,25 @@ public final class Scan {
         result.simulated = elm.transport().isSimulated();
         result.link = elm.transport().description();
 
-        elm.initialize();
+        // Never reset the adapter while a connection is open: a K-line car (the Audi) keeps the old
+        // session for some seconds and ignores the new request, which looked like a lost link.
+        boolean open = elm.protocol() > 0;
+        if (!open) {
+            elm.initialize();
+        }
         result.adapterVersion = elm.version();
         result.unsupported = new ArrayList<>(elm.unsupported());
         result.voltage = step(result, status, 1, "Battery voltage", elm::voltage, null);
         status.accept("[2/8] Connecting to the control units");
-        int protocol = elm.connect(car.protocols, t -> status.accept("      " + t));
+        int protocol;
+        if (open && stillAnswers(elm)) {
+            protocol = elm.protocol();
+            status.accept("      using the connection that is already open");
+        } else if (open) {
+            protocol = elm.reconnect(car.protocols, t -> status.accept("      " + t));
+        } else {
+            protocol = elm.connect(car.protocols, t -> status.accept("      " + t));
+        }
         result.protocolNumber = protocol;
         result.protocolName = Elm327.PROTOCOL_NAMES.getOrDefault(protocol, "?");
         result.protocolText = elm.adapterText("ATDP");
@@ -664,6 +690,18 @@ public final class Scan {
             out.append('\n');
         }
 
+        Set<String> undecoded = new TreeSet<>();
+        for (Set<Integer> codes : r.supported.values()) {
+            for (int code : codes) {
+                if (code % 0x20 != 0 && code != 0x01 && !Pids.PIDS.containsKey(code)) {
+                    undecoded.add(String.format(Locale.ROOT, "0x%02X", code));
+                }
+            }
+        }
+        if (!undecoded.isEmpty()) {
+            out.append("The car also offers these, which this app cannot decode yet: ")
+                    .append(String.join(", ", undecoded)).append("\n\n");
+        }
         if (!r.o2Tests.isEmpty()) {
             out.append("## O2 sensor tests (mode 05)\n\n");
             for (OnBoardTests.Value t : r.o2Tests) {

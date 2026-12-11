@@ -65,6 +65,28 @@ class Window(unittest.TestCase):
         rows = [self.app.tree.item(i, "values") for i in self.app.tree.get_children()]
         self.assertIn(("stored", "P0171", "10", "System too lean (bank 1)"), rows)
 
+    def test_status_light_follows_the_connection(self):
+        light = lambda: self.app.led_label.cget("text")
+        self.assertEqual(light(), "Not connected")
+        self.connect(0)
+        self.assertEqual(light(), "Simulation")
+        self.app.toggle_connection()
+        self.until(lambda: light() == "Disconnected")
+        self.app.adapter_box.set("wifi:127.0.0.1:1")
+        self.app.toggle_connection()
+        self.assertEqual(light(), "Connecting")
+        self.until(lambda: light() == "Failure")
+        self.until(lambda: self.app.events.empty())
+        self.assertEqual(light(), "Failure")  # still shown after the disconnect event
+        self.assertEqual(self.app.led.itemcget(self.app.led_dot, "fill"), "#c62828")
+
+    def test_status_light_rules(self):
+        from obd_garage import linkstate as ls
+        self.assertEqual(len(set(ls.COLORS.values())), len(ls.COLORS))
+        self.assertEqual(ls.after(ls.CONNECTING, "connected"), ls.CONNECTED)
+        self.assertEqual(ls.after(ls.CONNECTING, "identity"), ls.NOT_CONNECTED)
+        self.assertEqual(ls.after(ls.CONNECTED, "sample"), ls.CONNECTED)
+
     def test_detect_car_selects_the_matching_profile(self):
         self.app.adapter_box.set("Simulator (demo, no hardware)")
         self.app.car_box.current(1)  # the simulator plays the Civic
@@ -102,7 +124,8 @@ class Window(unittest.TestCase):
         self.assertIn("P1259", self.app.findings.get("1.0", "end"))
         self.app.toggle_connection()
         self.until(lambda: not self.app.connected)
-        self.assertEqual(self.app.status.get(), "Not connected")
+        self.assertEqual(self.app.status.get(), "Disconnected")
+        self.assertEqual(self.app.led_label.cget("text"), "Disconnected")
 
     def test_connection_error_is_shown_not_raised(self):
         self.app.adapter_box.set("wifi:127.0.0.1:1")

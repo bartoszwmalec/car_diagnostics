@@ -49,9 +49,11 @@ import java.util.regex.Pattern;
 
 import dev.obdgarage.engine.Cars;
 import dev.obdgarage.engine.Controller;
+import dev.obdgarage.engine.Derived;
 import dev.obdgarage.engine.Discovery;
 import dev.obdgarage.engine.Dtc;
 import dev.obdgarage.engine.Elm327;
+import dev.obdgarage.engine.LinkState;
 import dev.obdgarage.engine.Pids;
 import dev.obdgarage.engine.Scan;
 import dev.obdgarage.engine.Simulator;
@@ -107,9 +109,14 @@ public final class MainActivity extends Activity {
     private Button connectButton;
     private Button testButton;
     private Button detectButton;
+    private View led;
+    private TextView ledLabel;
+    private LinkState linkState = LinkState.NOT_CONNECTED;
+    private boolean hadSession;
     private File shownReport;
     private String codeStatus;
     private ScrollView dashboardScroll;
+    private TextView tripText;
     private Button pauseButton;
     private Button scanButton;
     private TextView status;
@@ -209,7 +216,19 @@ public final class MainActivity extends Activity {
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.VERTICAL);
         top.setPadding(dp(12), dp(8), dp(12), dp(4));
-        top.addView(text("OBD Garage", 20, INK, true));
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.addView(text("OBD Garage", 20, INK, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        led = new View(this);
+        LinearLayout.LayoutParams dot = new LinearLayout.LayoutParams(dp(14), dp(14));
+        dot.rightMargin = dp(6);
+        titleRow.addView(led, dot);
+        ledLabel = text("", 13, INK, true);
+        titleRow.addView(ledLabel);
+        top.addView(titleRow);
+        showLinkState(LinkState.NOT_CONNECTED);
 
         List<String> titles = new ArrayList<>();
         for (String key : carKeys) {
@@ -295,6 +314,8 @@ public final class MainActivity extends Activity {
         hint.setPadding(dp(8), 0, 0, 0);
         controls.addView(hint, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         page.addView(controls);
+        tripText = text("", 12, Color.parseColor("#333333"), false);
+        page.addView(tripText);
         graph = new GraphView(this);
         LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(150));
@@ -655,8 +676,7 @@ public final class MainActivity extends Activity {
                 setStatus("This phone has no Bluetooth.", RED);
                 return;
             }
-            connecting = true;
-            connectButton.setEnabled(false);
+            setBusy(true);
             setStatus("Connecting... (K-line cars can take over 10 seconds)", Color.parseColor("#555555"));
             controller.connect(factoryFor(spec, carKey), carKey);
         };
@@ -675,6 +695,7 @@ public final class MainActivity extends Activity {
         }
         final String carKey = carKeys.get(carSpinner.getSelectedItemPosition());
         final Runnable start = () -> {
+            setBusy(true);
             setStatus("Testing the adapter...", Color.parseColor("#555555"));
             controller.probeAdapter(factoryFor(spec, carKey));
         };
@@ -718,6 +739,9 @@ public final class MainActivity extends Activity {
 
     private void setBusy(boolean busy) {
         connecting = busy;
+        if (busy) {
+            showLinkState(LinkState.CONNECTING);
+        }
         connectButton.setEnabled(!busy);
         detectButton.setEnabled(!busy);
         testButton.setEnabled(!busy);
@@ -884,8 +908,27 @@ public final class MainActivity extends Activity {
 
     // -- events from the worker ------------------------------------------------------------------
 
+    /** The light and word in the top right corner. */
+    private void showLinkState(LinkState state) {
+        linkState = state;
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(state.color);
+        circle.setStroke(dp(1), Color.parseColor("#33000000"));
+        led.setBackground(circle);
+        ledLabel.setText(state.label);
+        ledLabel.setTextColor(state.color);
+        ledLabel.setContentDescription("Adapter status: " + state.label);
+    }
+
     @SuppressWarnings("unchecked")
     private void onEvent(String name, Object payload) {
+        boolean simulated = payload instanceof Controller.Connected && ((Controller.Connected) payload).simulated;
+        hadSession = hadSession || name.equals("connected");
+        LinkState next = linkState.after(name, simulated, hadSession);
+        if (next != linkState) {
+            showLinkState(next);
+        }
         switch (name) {
             case "connected":
                 onConnected((Controller.Connected) payload);
@@ -918,6 +961,9 @@ public final class MainActivity extends Activity {
                 break;
             case "codestatus":
                 codeStatus = (String) payload;
+                break;
+            case "trip":
+                tripText.setText((String) payload);
                 break;
             case "reconnecting":
                 setBusy(true);
@@ -975,7 +1021,7 @@ public final class MainActivity extends Activity {
         scanButton.setEnabled(true);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (status.getCurrentTextColor() != RED) {   // keep an error message visible
-            setStatus("Not connected", Color.parseColor("#555555"));
+            setStatus(linkState.label, Color.parseColor("#555555"));   // same words as the light
         }
         tileGrid.removeAllViews();
         tiles.clear();
@@ -1159,9 +1205,8 @@ public final class MainActivity extends Activity {
         history.clear();
         for (String key : keys) {
             final Tile tile = new Tile();
-            Pids.Pid pid = Pids.BY_KEY.get(key);
-            tile.title = pid == null ? "Battery (adapter)" : pid.name;
-            tile.unit = pid == null ? "V" : pid.unit;
+            tile.title = Derived.title(key);
+            tile.unit = Derived.unit(key);
             tile.frame = new LinearLayout(this);
             tile.frame.setOrientation(LinearLayout.VERTICAL);
             tile.frame.setPadding(dp(10), dp(6), dp(10), dp(6));
@@ -1187,6 +1232,7 @@ public final class MainActivity extends Activity {
 
     private void select(String key) {
         selected = key;
+        controller.setFocus(key);   // on K-line cars the graphed value is then read more often
         for (Map.Entry<String, Tile> e : tiles.entrySet()) {
             e.getValue().frame.setBackground(border(e.getKey().equals(key) ? BLUE : BORDER));
         }

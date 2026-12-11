@@ -91,6 +91,8 @@ CARS = {
 
 
 CARS["honda"]["ecus"][0x10]["pids"].update({0x13: [0x03], 0x14: [90, 140], 0x15: [120, 255]})
+# rear O2 sensor and wideband (lambda 1.000), as the real Audi reports them
+CARS["audi"]["ecus"][0x10]["pids"].update({0x15: [90, 255], 0x34: [0x80, 0x00, 0x80, 0x00]})
 
 
 class SimulatedCar:

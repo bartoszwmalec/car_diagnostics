@@ -12,13 +12,14 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import discovery, monitors, pids, report, traffic, transport
+from . import derived, discovery, monitors, pids, report, traffic, transport
 from .cars import CARS
-from .elm327 import PROTOCOL_NAMES, Elm327, ElmError
+from .elm327 import CAN_PROTOCOLS, PROTOCOL_NAMES, Elm327, ElmError
 from .transport import TransportError
 
-DASHBOARD_KEYS = ("rpm", "speed", "coolant", "load", "stft1", "ltft1", "maf", "map",
-                  "throttle", "iat", "timing")
+DASHBOARD_KEYS = ("rpm", "speed", "coolant", "load", "stft1", "ltft1", derived.LAMBDA,
+                  derived.O2_REAR, "maf", "map", "throttle", "iat", "timing", derived.FUEL_LH,
+                  derived.FUEL_L100)
 BATTERY = "battery"
 SAMPLE_PERIOD = 0.25      # seconds; real adapters are slower than this anyway
 VOLTAGE_PERIOD = 5.0
@@ -41,6 +42,10 @@ class Controller:
         self.elm = None
         self.car = None
         self.keys = []
+        self.supported = set()
+        self.latest = {}
+        self.trip = derived.Trip()
+        self.focus = None  # the graphed value (set by the window)
         self.polling = False
         self._jobs = queue.Queue()
         self._log = None
@@ -181,7 +186,15 @@ class Controller:
         self._last_connect = (spec, car_key)
         every = set().union(*supported.values()) if supported else set()
         available = {pids.PIDS[c].key for c in every if c in pids.PIDS and c != 0x01}
-        self.keys = [k for k in DASHBOARD_KEYS if k in available]
+        self.supported = every
+        possible = {derived.FUEL_LH: 0x10 in every,
+                    derived.FUEL_L100: 0x10 in every and 0x0D in every,
+                    derived.LAMBDA: derived.source_pid(derived.LAMBDA, every) in every,
+                    derived.O2_REAR: 0x15 in every}
+        self.keys = [k for k in DASHBOARD_KEYS if possible.get(k, k in available)]
+        self.latest = {}
+        if not self._reconnected:
+            self.trip = derived.Trip()  # a dropped and restored link continues the trip
         self._last_voltage = time.monotonic()
         self.polling = True
         return {
@@ -206,14 +219,36 @@ class Controller:
         self.polling = bool(on) and self.elm is not None
         return self.polling
 
+    def _poll_order(self):
+        """The keys to request this round; the graphed one is repeated on slow buses."""
+        real = [k for k in self.keys if k not in derived.CALCULATED]
+        if self.elm.protocol in CAN_PROTOCOLS or self.focus not in real:
+            return real
+        order = []
+        for index, key in enumerate(k for k in real if k != self.focus):
+            if index % 2 == 0:
+                order.append(self.focus)
+            order.append(key)
+        return order
+
     def _sample(self):
         values = {}
-        for key in self.keys:
-            found = report.read_value(self.elm, pids.BY_KEY[key].code)
+        for key in self._poll_order():
+            found = report.read_value(self.elm, derived.source_pid(key, self.supported))
             if found:
-                values[key] = found[min(found)]  # lowest address = engine module
+                value = derived.convert(key, found[min(found)])  # lowest address = engine
+                if value is not None:
+                    values[key] = self.latest[key] = value
             if not self._jobs.empty():
                 break  # let a waiting command in; the partial sample is still shown
+        if derived.FUEL_LH in self.keys and "maf" in self.latest:
+            flow = derived.litres_per_hour(self.latest["maf"], self.latest.get(derived.LAMBDA))
+            values[derived.FUEL_LH] = self.latest[derived.FUEL_LH] = flow
+            speed = self.latest.get("speed", 0)
+            if speed >= 5 and derived.FUEL_L100 in self.keys:
+                values[derived.FUEL_L100] = round(flow / speed * 100, 1)
+        self.trip.add(time.monotonic(), self.latest)
+        self.emit("trip", self.trip.summary())
         if time.monotonic() - self._last_voltage >= VOLTAGE_PERIOD:
             self._last_voltage = time.monotonic()
             volts = self.elm.voltage()

@@ -60,7 +60,7 @@ public final class Cars {
 
     static {
         ALL.put("audi", new Car("audi", "2003 Audi A4 B6 Avant 1.8T (BEX), FWD",
-                new int[]{5, 4, 3, 6},
+                new int[]{4, 5, 3, 6},   // the owner's car answers only the 5-baud start (4)
                 "Driver side, under the dashboard, below/left of the steering column.",
                 700, 980, true, 2.0, 5.0, 80, 105, 13.2, 14.8,
                 new String[]{
@@ -74,7 +74,10 @@ public final class Cars {
                 new WeakSpot("1.8T: check the cam chain tensioner and cam sensor; also verify timing belt history.",
                         "P0016", "P0011", "P0340"),
                 new WeakSpot("1.8T: coolant temperature sensor and thermostat are common failures.",
-                        "P0116", "P0125", "P0128")));
+                        "P0116", "P0125", "P0128"),
+                new WeakSpot("Catalyst code: check for exhaust leaks and the oxygen sensors before replacing "
+                        + "the converter. With a warm engine, the rear O2 voltage should stay fairly steady; "
+                        + "one that swings like the front sensor points to a weak converter.", "P0420")));
         ALL.put("honda", new Car("honda", "2005 Honda Civic 1.6 (D16V1)",
                 new int[]{3, 5, 4},
                 "Under the dashboard on the driver side; if it is not there, look for a trim cover "

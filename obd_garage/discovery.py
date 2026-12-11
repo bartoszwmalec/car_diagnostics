@@ -83,7 +83,7 @@ def identify(elm, remembered=None, status=print):
     status("Detecting the car: adapter and battery")
     elm.initialize()
     identity = {"adapter": elm.version, "voltage": elm.voltage()}
-    protocol = elm.connect((6, 3, 5, 4), status=lambda text: status("  " + text))
+    protocol = elm.connect((6, 4, 3, 5), status=lambda text: status("  " + text))
     identity.update(protocol=protocol, protocol_name=PROTOCOL_NAMES.get(protocol, str(protocol)),
                     protocol_text=elm.adapter_text("ATDP"),
                     key_words=None if protocol in CAN_PROTOCOLS else elm.adapter_text("ATKW"))

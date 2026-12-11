@@ -27,7 +27,7 @@ CARS = {
     "audi": Car(
         key="audi",
         title="2003 Audi A4 B6 Avant 1.8T (BEX), FWD",
-        protocols=(5, 4, 3, 6),
+        protocols=(4, 5, 3, 6),  # the owner's car answers only the 5-baud start (4)
         port_location="Driver side, under the dashboard, below/left of the steering column.",
         idle_rpm=(700, 980),
         air_sensor="maf",
@@ -50,6 +50,10 @@ CARS = {
              "1.8T: check the cam chain tensioner and cam sensor; also verify timing belt history."),
             (("P0116", "P0125", "P0128"),
              "1.8T: coolant temperature sensor and thermostat are common failures."),
+            (("P0420",),
+             "Catalyst code: check for exhaust leaks and the oxygen sensors before replacing "
+             "the converter. With a warm engine, the rear O2 voltage should stay fairly "
+             "steady; one that swings like the front sensor points to a weak converter."),
         ),
     ),
     "honda": Car(

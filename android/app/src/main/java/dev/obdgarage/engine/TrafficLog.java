@@ -93,6 +93,12 @@ public final class TrafficLog {
         this.quiet = quiet;
     }
 
+    /** Stop adding to the last session's file; nothing is recorded until the next one starts. */
+    public synchronized void endSession() {
+        current = null;
+        context.clear();
+    }
+
     /** Something failed: keep what was on the wire just before, then the reason. */
     public synchronized void problem(String reason) {
         if (current == null) {

@@ -235,6 +235,15 @@ public final class EngineTests {
         System.out.println("Car detection and extra data");
         DiscoveryTests.register();
 
+        System.out.println("Status light");
+        LinkStateTests.register();
+
+        System.out.println("Audi session (replay of the real car)");
+        AudiSessionTests.register();
+
+        System.out.println("Calculated values and trip");
+        DerivedTests.register();
+
         System.out.println("Privacy (project files)");
         PrivacyTests.register();
 

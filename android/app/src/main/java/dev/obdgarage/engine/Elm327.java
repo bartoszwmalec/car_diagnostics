@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -63,6 +64,7 @@ public final class Elm327 {
     private final Consumer<String> log;
     private final boolean verbose;
     private Consumer<String> trace = s -> { };
+    private long restMs = 6000;
     private int protocol = -1;
     private String version = "";
     private final List<String> unsupported = new ArrayList<>();
@@ -336,14 +338,68 @@ public final class Elm327 {
         return text.isEmpty() || reply.contains("?") || text.equalsIgnoreCase("OK") ? null : text;
     }
 
+    /**
+     * How long a K-line engine computer may keep an abandoned session. Until it expires, a new
+     * connection request is ignored (seen on a 2003 Audi A4).
+     */
+    public void setRestMs(long restMs) {
+        this.restMs = restMs;
+    }
+
     /** Try the given protocols, then automatic search. Returns the protocol number. */
     public int connect(int[] protocols, Consumer<String> status) throws ElmException, TransportException {
         List<Integer> order = new ArrayList<>();
+        List<Integer> kLine = new ArrayList<>();
         for (int p : protocols) {
             order.add(p);
+            if (p >= 3 && p <= 5) {
+                kLine.add(p);
+            }
         }
         order.add(0);
         List<String> failures = new ArrayList<>();
+        int found = attempt(order, status, failures);
+        if (found < 0 && !kLine.isEmpty()) {
+            if (status != null) {
+                status.accept("Waiting for the car's previous session to expire...");
+            }
+            sleep(restMs);
+            found = attempt(kLine, status, failures);
+        }
+        if (found > 0) {
+            return found;
+        }
+        throw new ElmException("Could not talk to the car. Is the ignition ON (position II)?\n  "
+                + String.join("\n  ", new LinkedHashSet<>(failures)));
+    }
+
+    /** Drop the current session properly and open it again, the protocol that worked first. */
+    public int reconnect(int[] protocols, Consumer<String> status) throws ElmException, TransportException {
+        int previous = protocol;
+        protocol = -1;
+        recover();
+        if (previous > 0 && !isCan(previous)) {
+            sleep(restMs);
+        }
+        List<Integer> order = new ArrayList<>();
+        if (previous > 0) {
+            order.add(previous);
+        }
+        for (int p : protocols) {
+            if (p != previous) {
+                order.add(p);
+            }
+        }
+        int[] list = new int[order.size()];
+        for (int i = 0; i < list.length; i++) {
+            list[i] = order.get(i);
+        }
+        return connect(list, status);
+    }
+
+    /** One pass over the protocols; returns the one that answered, or -1. */
+    private int attempt(List<Integer> order, Consumer<String> status, List<String> failures)
+            throws ElmException, TransportException {
         for (int number : order) {
             String label = number == 0 ? "automatic search" : PROTOCOL_NAMES.get(number);
             if (status != null) {
@@ -378,8 +434,7 @@ public final class Elm327 {
             failures.add(label + ": " + (error != null ? error : "no valid reply"));
             recover();
         }
-        throw new ElmException("Could not talk to the car. Is the ignition ON (position II)?\n  "
-                + String.join("\n  ", failures));
+        return -1;
     }
 
     private void recover() throws ElmException, TransportException {

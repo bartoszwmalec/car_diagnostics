@@ -100,6 +100,8 @@ public final class Simulator {
         audi.voltage = "14.1V";
         Ecu a = new Ecu();
         a.pids = engine(new int[]{0x82, 0x07, 0x65, 0x00}, 90, 4.7, 7.8, 840, 3.1, null, 120, 2300, 60);
+        a.pids.put(0x15, new int[]{90, 255});                     // rear O2 sensor
+        a.pids.put(0x34, new int[]{0x80, 0x00, 0x80, 0x00});      // wideband, lambda 1.000
         a.stored = list("P0171", "P1297");
         a.freeze = "P0171";
         a.info.put(0x04, list("SIM-AUDI-ME75"));

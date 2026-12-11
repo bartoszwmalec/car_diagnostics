@@ -70,7 +70,8 @@ public final class Controller {
 
     public static final String BATTERY = "battery";
     private static final String[] DASHBOARD_KEYS = {"rpm", "speed", "coolant", "load", "stft1", "ltft1",
-            "maf", "map", "throttle", "iat", "timing"};
+            Derived.LAMBDA, Derived.O2_REAR, "maf", "map", "throttle", "iat", "timing",
+            Derived.FUEL_LH, Derived.FUEL_L100};
     private static final long SAMPLE_PERIOD_MS = 250;
     private static final long VOLTAGE_PERIOD_MS = 5000;
     private static final int RECORDED_SAMPLES = 3;
@@ -89,6 +90,15 @@ public final class Controller {
     private Cars.Car car;
     private List<String> keys = new ArrayList<>();
     private long lastVoltage;
+    private Set<Integer> available = new TreeSet<>();
+    private final Map<String, Double> latest = new LinkedHashMap<>();
+    private Trip trip = new Trip();
+    private volatile String focus;
+
+    /** The value being graphed; on slow K-line cars it is then read more often than the rest. */
+    public void setFocus(String key) {
+        focus = key;
+    }
 
     public Controller(Listener listener) {
         this.listener = listener;
@@ -130,7 +140,11 @@ public final class Controller {
             throw e;
         }
         Elm327 opened = new Elm327(link, false, s -> emit("log", s));
-        if (log != null) {
+        if (log != null && link.isSimulated()) {
+            // Demo traffic is not recorded: only a few sessions are kept, and it would push
+            // the logs of real cars out.
+            log.endSession();
+        } else if (log != null) {
             log.startSession(purpose + " via " + link.description());
             opened.setTrace(log::line);
         }
@@ -342,11 +356,23 @@ public final class Controller {
             every.addAll(s);
         }
         keys = new ArrayList<>();
+        available = every;
         for (String key : DASHBOARD_KEYS) {
-            Pids.Pid pid = Pids.BY_KEY.get(key);
-            if (pid != null && every.contains(pid.code)) {
+            boolean possible;
+            if (key.equals(Derived.FUEL_LH)) {
+                possible = every.contains(0x10);                          // needs the air flow sensor
+            } else if (key.equals(Derived.FUEL_L100)) {
+                possible = every.contains(0x10) && every.contains(0x0D);
+            } else {
+                possible = every.contains(Derived.sourcePid(key, every));
+            }
+            if (possible) {
                 keys.add(key);
             }
+        }
+        latest.clear();
+        if (!reconnected) {
+            trip = new Trip();   // a dropped and restored link continues the same trip
         }
         lastVoltage = System.currentTimeMillis();
         polling = true;
@@ -394,18 +420,53 @@ public final class Controller {
         return !elm.request("04", 15000).isEmpty();
     }
 
+    /** The keys to request this round; a focused one is repeated on slow buses. */
+    private List<String> pollOrder() {
+        List<String> order = new ArrayList<>();
+        String wanted = focus;
+        boolean repeat = !elm.isCan() && wanted != null && keys.contains(wanted)
+                && !Derived.isCalculated(wanted);
+        int others = 0;
+        for (String key : keys) {
+            if (Derived.isCalculated(key) || (repeat && key.equals(wanted))) {
+                continue;
+            }
+            if (repeat && others++ % 2 == 0) {
+                order.add(wanted);
+            }
+            order.add(key);
+        }
+        return order;
+    }
+
     private void sample() throws ElmException, TransportException {
         Map<String, Object> values = new LinkedHashMap<>();
-        for (String key : keys) {
-            Map<String, Object> found = Scan.readValue(elm, Pids.BY_KEY.get(key).code);
+        for (String key : pollOrder()) {
+            Map<String, Object> found = Scan.readValue(elm, Derived.sourcePid(key, available));
             if (!found.isEmpty()) {
                 // lowest address = engine module (found is sorted by module)
-                values.put(key, found.values().iterator().next());
+                Double value = Derived.convert(key, found.values().iterator().next());
+                if (value != null) {
+                    values.put(key, value);
+                    latest.put(key, value);
+                }
             }
             if (!jobs.isEmpty()) {
                 break;   // let a waiting command in; the partial sample is still shown
             }
         }
+        Double maf = latest.get("maf");
+        if (maf != null && keys.contains(Derived.FUEL_LH)) {
+            double flow = Derived.litresPerHour(maf, latest.get(Derived.LAMBDA));
+            values.put(Derived.FUEL_LH, flow);
+            latest.put(Derived.FUEL_LH, flow);
+            Double speed = latest.get("speed");
+            if (speed != null && speed >= 5 && keys.contains(Derived.FUEL_L100)) {
+                values.put(Derived.FUEL_L100, Math.round(flow / speed * 1000) / 10.0);
+            }
+        }
+        trip.add(System.currentTimeMillis(), latest);
+        emit("trip", trip.summary());
         if (System.currentTimeMillis() - lastVoltage >= VOLTAGE_PERIOD_MS) {
             lastVoltage = System.currentTimeMillis();
             Double volts = elm.voltage();

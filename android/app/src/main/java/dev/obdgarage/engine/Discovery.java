@@ -210,7 +210,7 @@ public final class Discovery {
         elm.initialize();
         id.adapter = elm.version();
         id.voltage = elm.voltage();
-        id.protocol = elm.connect(new int[]{6, 3, 5, 4}, say);
+        id.protocol = elm.connect(new int[]{6, 4, 3, 5}, say);
         id.protocolName = Elm327.PROTOCOL_NAMES.getOrDefault(id.protocol, String.valueOf(id.protocol));
         id.protocolText = elm.adapterText("ATDP");
         id.keyWords = elm.isCan() ? null : elm.adapterText("ATKW");

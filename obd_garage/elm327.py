@@ -177,10 +177,37 @@ class Elm327:
         match = re.search(r"(\d+(?:\.\d+)?)\s*V", " ".join(reply), re.I)
         return float(match.group(1)) if match else None
 
+    # A K-line engine computer may keep an abandoned session this long and ignore a new
+    # request meanwhile (seen on a 2003 Audi A4).
+    rest_s = 6.0
+
     def connect(self, protocols, status=None):
         """Try the given protocols, then automatic search. Returns the protocol number."""
         failures = []
-        for number in list(protocols) + [0]:
+        found = self._attempt(list(protocols) + [0], status, failures)
+        k_line = [p for p in protocols if p in (3, 4, 5)]
+        if found is None and k_line:
+            if status:
+                status("Waiting for the car's previous session to expire...")
+            time.sleep(self.rest_s)
+            found = self._attempt(k_line, status, failures)
+        if found is not None:
+            return found
+        raise ElmError("Could not talk to the car. Is the ignition ON (position II)?\n  "
+                       + "\n  ".join(dict.fromkeys(failures)))
+
+    def reconnect(self, protocols, status=None):
+        """Drop the session properly and open it again, the protocol that worked first."""
+        previous, self.protocol = self.protocol, None
+        self._recover()
+        if previous and previous not in CAN_PROTOCOLS:
+            time.sleep(self.rest_s)
+        order = ([previous] if previous else []) + [p for p in protocols if p != previous]
+        return self.connect(order, status)
+
+    def _attempt(self, order, status, failures):
+        """One pass over the protocols; returns the one that answered, or None."""
+        for number in order:
             label = PROTOCOL_NAMES.get(number, "automatic search")
             if status:
                 status(f"Trying {label}...")
@@ -202,8 +229,7 @@ class Elm327:
                 return actual
             failures.append(f"{label}: {self._error_text(lines) or 'no valid reply'}")
             self._recover()
-        raise ElmError("Could not talk to the car. Is the ignition ON (position II)?\n  "
-                       + "\n  ".join(failures))
+        return None
 
     def _recover(self):
         try:

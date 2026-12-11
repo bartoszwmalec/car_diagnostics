@@ -13,9 +13,9 @@ from collections import deque
 from datetime import datetime
 from tkinter import messagebox, ttk
 
-from . import cli, discovery, dtc, pids, report, transport
+from . import cli, derived, discovery, dtc, linkstate, report, transport
 from .cars import CARS
-from .session import BATTERY, Controller
+from .session import Controller
 
 FONT = "Segoe UI"
 HISTORY = 150
@@ -82,10 +82,21 @@ class App:
         self.connect_btn.grid(row=0, column=2, sticky="w")
         self.detect_btn = ttk.Button(top, text="Detect car", width=14, command=self.detect_car)
         self.detect_btn.grid(row=0, column=3, sticky="w", padx=4)
+        top.columnconfigure(4, weight=1)  # pushes the status light to the top right corner
+        light = ttk.Frame(top)
+        light.grid(row=0, column=4, sticky="ne")
+        self.led = tk.Canvas(light, width=18, height=18, highlightthickness=0)
+        self.led_dot = self.led.create_oval(2, 2, 16, 16, outline="#555555")
+        self.led.pack(side="left")
+        self.led_label = tk.Label(light, font=(FONT, 10, "bold"))
+        self.led_label.pack(side="left", padx=(4, 0))
+        self.link_state = None
+        self.had_session = False
+        self.show_link_state(linkstate.NOT_CONNECTED)
         self.status = tk.StringVar(value="Not connected")
         self.status_label = tk.Label(top, textvariable=self.status, anchor="w", fg="#555",
                                      font=(FONT, 10, "bold"))
-        self.status_label.grid(row=2, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        self.status_label.grid(row=2, column=0, columnspan=5, sticky="w", pady=(8, 0))
 
         self.tabs = ttk.Notebook(self.root)
         self.tabs.pack(fill="both", expand=True, padx=10, pady=6)
@@ -107,11 +118,14 @@ class App:
         self.tile_frame.bind("<Configure>", self._layout_tiles)
         self.hint = ttk.Label(page, text="Connect to see live values. Click a tile to graph it.")
         self.hint.pack(anchor="w", pady=4)
-        self.graph = tk.Canvas(page, height=150, bg="white", highlightthickness=1,
+        self.trip_label = ttk.Label(page, text="")
+        self.trip_label.pack(anchor="w")
+        # The buttons are placed first at the bottom, so many tiles can never push them away.
+        controls = ttk.Frame(page)
+        controls.pack(side="bottom", fill="x")
+        self.graph = tk.Canvas(page, height=90, bg="white", highlightthickness=1,
                                highlightbackground=TILE_BORDER)
         self.graph.pack(fill="both", expand=True, pady=6)
-        controls = ttk.Frame(page)
-        controls.pack(fill="x")
         self.pause_btn = ttk.Button(controls, text="Pause", command=self.toggle_pause)
         self.pause_btn.pack(side="left")
         self.record_var = tk.BooleanVar(value=False)
@@ -232,6 +246,7 @@ class App:
             spec = f"sim:{car_key}:live"
         self.connecting = True
         self.connect_btn.state(["disabled"])
+        self.show_link_state(linkstate.CONNECTING)
         self.set_status("Connecting... (K-line cars can take over 10 seconds)")
         self.ctrl.connect(spec, car_key)
 
@@ -248,6 +263,7 @@ class App:
         self.detect_spec = spec
         self.connect_btn.state(["disabled"])
         self.detect_btn.state(["disabled"])
+        self.show_link_state(linkstate.CONNECTING)
         self.set_status("Detecting the car... (can take up to a minute)")
         self.ctrl.identify(spec, cli.load_known_cars())
 
@@ -347,6 +363,10 @@ class App:
                 name, payload = self.events.get_nowait()
             except queue.Empty:
                 return
+            self.had_session = self.had_session or name == "connected"
+            simulated = name == "connected" and payload["simulated"]
+            self.show_link_state(linkstate.after(self.link_state, name, simulated,
+                                                 self.had_session))
             handler = getattr(self, f"on_{name}", None)
             if handler:
                 handler(payload)
@@ -376,7 +396,7 @@ class App:
         self.record_label.configure(text="")
         self.scan_btn.state(["!disabled"])
         if str(self.status_label.cget("fg")) != ERROR_COLOR:  # keep an error message visible
-            self.set_status("Not connected")
+            self.set_status(self.link_state)  # same words as the light
 
     def on_sample(self, values):
         if self.paused:
@@ -461,6 +481,12 @@ class App:
 
     # -- helpers --------------------------------------------------------------------------
 
+    def show_link_state(self, state):
+        self.link_state = state
+        color = linkstate.COLORS[state]
+        self.led.itemconfigure(self.led_dot, fill=color)
+        self.led_label.configure(text=state, fg=color)
+
     def set_status(self, text, color="#555"):
         self.status.set(text)
         self.status_label.configure(fg=color)
@@ -476,8 +502,7 @@ class App:
             child.destroy()
         self.tiles, self.history = {}, {}
         for index, key in enumerate(keys):
-            title, unit = ("Battery (adapter)", "V") if key == BATTERY else (
-                pids.BY_KEY[key].name, pids.BY_KEY[key].unit)
+            title, unit = derived.title_unit(key)
             # Fixed-size tiles, so the grid can reflow to whatever width the window has.
             frame = tk.Frame(self.tile_frame, bg="white", highlightthickness=2,
                              highlightbackground=TILE_BORDER, padx=8, pady=4,
@@ -508,8 +533,12 @@ class App:
         for index, tile in enumerate(self.tiles.values()):
             tile["frame"].grid(row=index // columns, column=index % columns, padx=4, pady=4)
 
+    def on_trip(self, summary):
+        self.trip_label.configure(text=summary)
+
     def select(self, key):
         self.selected = key
+        self.ctrl.focus = key  # on K-line cars the graphed value is then read more often
         for name, tile in self.tiles.items():
             tile["frame"].configure(
                 highlightbackground=GRAPH_COLOR if name == key else TILE_BORDER)

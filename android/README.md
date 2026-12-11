@@ -9,7 +9,22 @@ engine is the same one as in the Windows version, ported to Java.
 **Status: tested on the PC with a simulator and run on a Samsung Galaxy S24+. First real
 test (2005 Civic, 10 December 2026): connecting, scanning and live data worked, but the car
 did not answer the fault-code requests; the raw traffic log was added to find out why.
-The Audi and Toyota have not been tried.**
+Audi A4 1.8T (10 December 2026): connecting (KWP2000, 5-baud start), live data and fault
+codes worked; the full scan failed because it reset the adapter while the session was open.
+Fixed and covered by tests, not yet re-run in the car. The Toyota has not been tried.**
+
+## Live values
+
+Besides the usual engine values the dashboard shows, where the car supports them, the
+wideband mixture (lambda) and the rear oxygen sensor, plus **estimated** fuel use and
+consumption from the air flow, and totals for the time the app was reading. On K-line cars
+the value you are graphing is read more often than the others.
+
+## Status light
+
+Top right: **Not connected** (grey), **Connecting** (amber), **Simulation** (purple),
+**Connected** (green, a real car), **Disconnected** (orange), **Failure** (red: could not
+connect, or the link was lost).
 
 ## Detect car
 
@@ -29,7 +44,7 @@ If the link drops during live data the app tries to reconnect once.
 
 ## Raw traffic log
 
-Every command and reply between app and adapter is recorded in the app's private storage
+Every command and reply between app and a real adapter (not the simulator) is recorded in the app's private storage
 (one file per connection, the last 10 kept, 2 MB at most each). The VIN and Bluetooth
 address are removed before writing. Live polling is recorded for the first three rounds,
 then only if something goes wrong. On the **Log** tab, **Share raw log** sends it to an
@@ -84,7 +99,7 @@ folder in Android Studio.
 .\run-engine-tests.cmd
 ```
 
-Compiles the engine and runs 51 tests (decoding, scans of the three simulated cars, the
+Compiles the engine and runs 66 tests (decoding, scans of the three simulated cars, the
 safety rules for clearing codes, the controller, and the privacy checks). No phone needed.
 
 ## Install on a phone

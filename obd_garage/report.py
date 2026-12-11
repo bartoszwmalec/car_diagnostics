@@ -159,6 +159,16 @@ def read_mode06(elm):
     return results
 
 
+def _still_answers(elm):
+    for _ in range(2):
+        try:
+            if elm.request("0100"):
+                return True
+        except ElmError:
+            pass  # try once more, then reconnect
+    return False
+
+
 def run_scan(elm, car, status=print):
     """Run all eight steps and return a JSON-serialisable result."""
     result = {
@@ -178,11 +188,22 @@ def run_scan(elm, car, status=print):
             result["errors"].append(f"{label}: {exc}")
             result[key] = default
 
-    elm.initialize()
+    # Never reset the adapter while a connection is open: a K-line car (the Audi) keeps the
+    # old session for some seconds and ignores the new request.
+    already_open = elm.protocol is not None
+    if not already_open:
+        elm.initialize()
     result["adapter"].update(version=elm.version, unsupported=list(elm.unsupported))
     step(1, "Battery voltage", "voltage", elm.voltage, None)
     status("[2/8] Connecting to the control units")
-    protocol = elm.connect(car.protocols, status=lambda text: status("      " + text))
+    say = lambda text: status("      " + text)
+    if already_open and _still_answers(elm):
+        protocol = elm.protocol
+        say("using the connection that is already open")
+    elif already_open:
+        protocol = elm.reconnect(car.protocols, status=say)
+    else:
+        protocol = elm.connect(car.protocols, status=say)
     result["protocol"] = {"number": protocol, "name": PROTOCOL_NAMES.get(protocol, "?")}
     result["protocol_text"] = elm.adapter_text("ATDP")
     result["key_words"] = None if protocol in CAN_PROTOCOLS else elm.adapter_text("ATKW")
@@ -395,6 +416,12 @@ def to_markdown(result):
         out += [_value_line(key, value) for key, value in values.items()]
         out.append("")
 
+    undecoded = sorted({f"0x{code:02X}" for codes in (result.get("supported") or {}).values()
+                        for code in codes
+                        if code % 0x20 and code != 0x01 and code not in pids.PIDS})
+    if undecoded:
+        out += ["The car also offers these, which this app cannot decode yet: "
+                + ", ".join(undecoded), ""]
     for title, key in (("O2 sensor tests (mode 05)", "o2_tests"),
                        ("Mode 06 (K-line, raw maker-specific numbers)", "legacy_tests")):
         if result.get(key):
